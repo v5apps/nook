@@ -758,13 +758,3 @@ form.stack { display: flex; flex-direction: column; gap: 14px; }
 .swipe.done-decline { background: #8E8E93; border-color: transparent; }
 .swipe.done .swipe-done { opacity: 1; }
 .swipe.done .swipe-done .icon { animation: tabPop 0.45s var(--spring); }
-
-/* ---------- 아이폰 홈 화면 앱: 상단 표시줄까지 유리 머리말, 시간·배터리 글자가 보이도록 아주 옅은 그늘 ---------- */
-@media (prefers-color-scheme: light) {
-  .ios-pwa .top::before, .ios-pwa .room-fade::before, .ios-pwa .auth::before {
-    content: ""; position: absolute; left: 0; right: 0; top: 0; z-index: 1;
-    height: calc(var(--safe-top) + 4px);
-    background: linear-gradient(rgba(0, 0, 0, 0.2), rgba(0, 0, 0, 0));
-    pointer-events: none;
-  }
-}

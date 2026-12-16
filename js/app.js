@@ -35,11 +35,6 @@
     return 14;                                  // PC 창 모서리
   }
   document.documentElement.style.setProperty("--r-device", deviceRadius() + "px");
-  // 아이폰 홈 화면 앱: 상단 표시줄 아래까지 유리 머리말이 깔려요
-  if ((/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) &&
-      (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true)) {
-    document.documentElement.classList.add("ios-pwa");
-  }
   const LS = {
     get(k, d = null) { try { const v = localStorage.getItem("nook." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("nook." + k, JSON.stringify(v)); } catch {} },
@@ -957,7 +952,7 @@
         picEl,
         h("div", { class: "name" }, f.name),
         h("div", { class: "status" }, f.status || ""),
-        h("span", { class: "id-chip" }, "@" + f.id + (f.online ? " · 접속 중" : f.lastSeen ? " · " + lastSeenText(f.lastSeen) : ""))),
+        h("span", { class: "id-chip" }, "@" + f.id + (!f.online && f.lastSeen ? " · " + lastSeenText(f.lastSeen) : ""))),
       h("div", { class: "sheet-actions" }, opts.inRoom ? null : chatBtn, addBtn));
   }
 
@@ -1847,8 +1842,17 @@
     const friend = friendById(R.peerId);
     const on = R.peerId in R.online ? !!R.online[R.peerId] : !!(friend && friend.online);
     const seen = R.lastSeen[R.peerId] || (friend && friend.lastSeen) || ((S.users.get(R.peerId) || {}).lastSeen) || 0;
-    R.stateEl.textContent = on ? "접속 중" : lastSeenText(seen);
-    R.stateEl.className = "state" + (on ? " on" : "");
+    // 접속 중은 사진 오른쪽 아래 초록 동그라미로만, 아닐 때는 마지막 접속 시간
+    R.stateEl.textContent = on ? "" : lastSeenText(seen);
+    R.stateEl.className = "state";
+    const peerUser = userOf(R.peerId);
+    if (peerUser && peerUser.avatar && !R.avatarSlot.querySelector("img")) R.avatarSlot.replaceChildren(avatar(peerUser, 56));
+    const av = R.avatarSlot.querySelector(".avatar");
+    if (av) {
+      let dot = av.querySelector(".dot");
+      if (on && !dot) av.append(h("span", { class: "dot", role: "img", "aria-label": "접속 중" }));
+      else if (!on && dot) dot.remove();
+    }
   }
 
   // 메시지 목록 그리기 (몇백 개 정도는 통째로 다시 그려도 충분히 빨라요)
