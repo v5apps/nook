@@ -1,6 +1,6 @@
 // Nook 서비스 워커: 앱 화면을 저장해 두어 빨리 열리게 해요.
 // 새 버전을 올릴 때는 VERSION 숫자를 올려 주세요.
-const VERSION = "nook-v2";
+const VERSION = "nook-v3";
 const SHELL = [
   "./",
   "index.html",
@@ -42,4 +42,41 @@ self.addEventListener("fetch", (e) => {
       })
       .catch(() => caches.match(req).then((r) => r || caches.match("index.html")))
   );
+});
+
+// ---------- 푸시 알림 ----------
+self.addEventListener("push", (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { title: "Nook", body: e.data ? e.data.text() : "" }; }
+  const hash = d.roomId ? "#/room/" + encodeURIComponent(d.roomId) : "#/chats";
+  e.waitUntil((async () => {
+    if (typeof d.badge === "number" && self.navigator.setAppBadge) {
+      try { d.badge > 0 ? await self.navigator.setAppBadge(d.badge) : await self.navigator.clearAppBadge(); } catch {}
+    }
+    await self.registration.showNotification(d.title || "Nook", {
+      body: d.body || "새 메시지가 왔어요",
+      icon: "icons/icon-192.png",
+      badge: "icons/badge-72.png",
+      tag: d.roomId || "nook",
+      renotify: true,
+      data: { hash },
+    });
+  })());
+});
+
+self.addEventListener("notificationclick", (e) => {
+  e.notification.close();
+  const hash = (e.notification.data && e.notification.data.hash) || "#/chats";
+  const target = new URL("./" + hash, self.registration.scope).href;
+  e.waitUntil((async () => {
+    const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const c of all) {
+      if (c.url.startsWith(self.registration.scope)) {
+        await c.focus();
+        c.postMessage({ t: "open", hash });
+        return;
+      }
+    }
+    await self.clients.openWindow(target);
+  })());
 });

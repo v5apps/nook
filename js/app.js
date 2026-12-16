@@ -174,7 +174,7 @@
         this.tries = 0;
         this.onState(true);
         clearInterval(this.ping);
-        this.ping = setInterval(() => { try { ws.send("ping"); } catch {} }, 25000);
+        this.ping = setInterval(() => { try { ws.send("ping"); } catch {} }, 20000);
       };
       ws.onmessage = (e) => {
         if (e.data === "pong") return;
@@ -219,6 +219,7 @@
   }
 
   function logout() {
+    pushLogout(S.token, S.api);
     if (S.hub) S.hub.close();
     if (S.room && S.room.live) S.room.live.close();
     S.hub = null;
@@ -227,9 +228,13 @@
     S.me = null;
     S.friends = [];
     S.chats = new Map();
-    for (const k of ["token", "me", "friends", "chats"]) LS.del(k);
+    for (const k of ["token", "me", "friends", "chats", "pushOn"]) LS.del(k);
     location.hash = "";
     render();
+  }
+
+  function sendVis() {
+    if (S.hub) S.hub.send({ t: "vis", visible: document.visibilityState === "visible" });
   }
 
   function startHub() {
@@ -240,13 +245,141 @@
         saveChats();
         refreshLists();
       } else if (d.t === "chat") {
+        const prev = S.chats.get(d.chat.roomId);
+        const fresh = d.chat.lastSeq > ((prev && prev.lastSeq) || 0) && d.chat.unread > ((prev && prev.unread) || 0);
+        if (fresh && !(S.room && S.room.id === d.chat.roomId) && document.visibilityState === "visible") {
+          toast(`${d.chat.title}: ${d.chat.lastText}`);
+        }
         S.chats.set(d.chat.roomId, d.chat);
         saveChats();
         refreshLists();
       } else if (d.t === "friends") {
         loadFriends();
       }
-    });
+    }, (open) => { if (open) sendVis(); });
+  }
+
+  // ---------- 푸시 알림 ----------
+  const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = () => window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+
+  function pushStatus() {
+    if (isIOS && !standalone()) return "needs-install";
+    if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) return "unsupported";
+    if (Notification.permission === "denied") return "denied";
+    if (Notification.permission === "granted" && LS.get("pushOn")) return "on";
+    return "off";
+  }
+
+  function b64ToBytes(str) {
+    let s = str.replace(/-/g, "+").replace(/_/g, "/");
+    while (s.length % 4) s += "=";
+    return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  }
+
+  async function subscribePush() {
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      const { publicKey } = await api("/api/push/key");
+      sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(publicKey) });
+    }
+    await api("/api/push/subscribe", { method: "POST", body: { subscription: sub.toJSON() } });
+  }
+
+  async function enablePush() {
+    const st = pushStatus();
+    if (st === "needs-install") { installHelpSheet(); return false; }
+    if (st === "unsupported") { toast("이 브라우저는 알림을 지원하지 않아요"); return false; }
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {
+      toast(perm === "denied" ? "알림이 막혀 있어요. 기기 설정에서 Nook 알림을 허용해 주세요" : "알림을 켜지 않았어요");
+      return false;
+    }
+    try {
+      await subscribePush();
+      LS.set("pushOn", true);
+      toast("알림을 켰어요");
+      return true;
+    } catch (e) {
+      toast("알림을 켜지 못했어요: " + e.message);
+      return false;
+    }
+  }
+
+  function syncPush() {
+    if (pushStatus() === "on") subscribePush().catch(() => {});
+  }
+
+  function pushLogout(token, base) {
+    if (!token || !("serviceWorker" in navigator)) return;
+    navigator.serviceWorker.getRegistration()
+      .then((reg) => reg && reg.pushManager && reg.pushManager.getSubscription())
+      .then((sub) => {
+        if (!sub) return;
+        fetch(base + "/api/push/unsubscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+          body: JSON.stringify({ endpoint: sub.endpoint }),
+        }).catch(() => {});
+        return sub.unsubscribe();
+      })
+      .catch(() => {});
+  }
+
+  function installHelpSheet() {
+    openSheet(
+      h("h2", null, "아이폰에서 알림 받기"),
+      h("ol", { class: "steps" },
+        h("li", null, "사파리로 Nook을 열어요"),
+        h("li", null, "아래쪽 ", h("b", null, "공유 버튼"), "을 누르고 ", h("b", null, "홈 화면에 추가"), "를 골라요"),
+        h("li", null, "홈 화면에 생긴 ", h("b", null, "Nook 아이콘"), "으로 앱을 열어요"),
+        h("li", null, h("b", null, "설정 › 알림 켜기"), "를 누르고 허용해요")),
+      h("p", { class: "hint" }, "아이폰은 홈 화면에 추가한 앱에서만 알림을 받을 수 있어요 (iOS 16.4 이상)."));
+  }
+
+  function pushBanner() {
+    const st = pushStatus();
+    if ((st !== "off" && st !== "needs-install") || LS.get("pushBannerHidden")) return null;
+    const card = h("div", { class: "notice" },
+      h("div", { class: "notice-text" },
+        h("strong", null, "메시지 알림 받기"),
+        st === "needs-install" ? "홈 화면에 추가하면 앱을 닫아도 알림이 와요" : "앱을 닫아도 새 메시지를 알려 줘요"),
+      h("button", { class: "btn primary small", type: "button", onclick: async () => {
+        if (st === "needs-install") return installHelpSheet();
+        if (await enablePush()) card.remove();
+      } }, st === "needs-install" ? "방법 보기" : "켜기"),
+      h("button", { class: "icon-btn plain", type: "button", "aria-label": "알림 안내 닫기", onclick: () => { LS.set("pushBannerHidden", true); card.remove(); } }, icon("close", 18)));
+    return card;
+  }
+
+  function pushCard() {
+    const st = pushStatus();
+    const card = h("div", { class: "card" }, h("h2", null, "알림"));
+    const line = (text) => h("p", { class: "hint", style: "margin:0" }, text);
+    if (st === "on") {
+      const test = h("button", { class: "btn secondary", type: "button", onclick: async () => {
+        test.disabled = true;
+        try {
+          const { sent } = await api("/api/push/test", { method: "POST" });
+          toast(sent ? "테스트 알림을 보냈어요" : "보낼 기기가 없어요. 알림을 다시 켜 주세요");
+          if (!sent) { LS.del("pushOn"); render(); }
+        } catch (e) { toast(e.message); }
+        test.disabled = false;
+      } }, "테스트 알림 보내기");
+      card.append(line("켜져 있어요. 앱을 보고 있지 않을 때 새 메시지가 오면 알려 줘요."), test);
+    } else if (st === "off") {
+      card.append(line("앱을 닫아도 새 메시지를 알려 줘요."),
+        h("button", { class: "btn primary", type: "button", onclick: async () => { if (await enablePush()) render(); } }, "알림 켜기"));
+    } else if (st === "needs-install") {
+      card.append(line("아이폰은 홈 화면에 추가한 Nook에서 알림을 켤 수 있어요."),
+        h("button", { class: "btn secondary", type: "button", onclick: installHelpSheet }, "홈 화면에 추가하는 방법"));
+    } else if (st === "denied") {
+      card.append(line("알림이 막혀 있어요. 기기 설정 › 알림에서 Nook(또는 브라우저)을 허용해 주세요."));
+    } else {
+      card.append(line("이 브라우저는 알림을 지원하지 않아요. 크롬이나 사파리 최신 버전을 써 주세요."));
+    }
+    return card;
   }
 
   function saveChats() { LS.set("chats", [...S.chats.values()]); }
@@ -395,6 +528,7 @@
         location.hash = mode === "signup" ? "#/friends" : "#/chats";
         render();
         loadFriends();
+        syncPush();
         if (mode === "signup") toast(`환영해요, ${r.user.name}님!`);
       } catch (ex) {
         err.textContent = ex.message;
@@ -443,6 +577,7 @@
       h("header", { class: "top" },
         h("h1", null, "채팅"),
         h("div", { class: "top-actions" }, h("button", { class: "icon-btn", type: "button", "aria-label": "새 채팅", onclick: newChatSheet }, icon("compose", 20)))),
+      pushBanner(),
       h("label", { class: "search" }, icon("search", 18), search),
       listEl,
     ];
@@ -610,8 +745,8 @@
           h("div", { class: "card" },
             h("h2", null, "계정"),
             h("div", { class: "kv" }, h("span", null, "아이디"), h("span", null, "@" + S.me.id)),
-            h("div", { class: "kv" }, h("span", null, "서버"), h("span", null, S.api.replace(/^https?:\/\//, ""))),
-            h("div", { class: "kv" }, h("span", null, "알림"), h("span", null, "다음 업데이트에서 추가돼요"))),
+            h("div", { class: "kv" }, h("span", null, "서버"), h("span", null, S.api.replace(/^https?:\/\//, "")))),
+          pushCard(),
           h("button", { class: "btn danger", type: "button", onclick: () => { if (confirm("로그아웃할까요?")) logout(); } }, "로그아웃"))),
     ];
   }
@@ -914,6 +1049,7 @@
   // ---------- 시작 ----------
   window.addEventListener("hashchange", render);
   document.addEventListener("visibilitychange", () => {
+    sendVis();
     if (document.visibilityState === "visible") {
       if (S.hub) S.hub.nudge();
       if (S.room) { S.room.live.nudge(); markRead(); }
@@ -922,10 +1058,16 @@
   });
   window.addEventListener("online", () => { if (S.hub) S.hub.nudge(); if (S.room) S.room.live.nudge(); });
 
+  window.addEventListener("pagehide", () => { if (S.hub) S.hub.send({ t: "vis", visible: false }); });
+
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js").catch(() => {});
+    // 알림을 눌렀을 때 그 채팅방으로 이동
+    navigator.serviceWorker.addEventListener("message", (e) => {
+      if (e.data && e.data.t === "open" && typeof e.data.hash === "string") location.hash = e.data.hash;
+    });
   }
 
   render();
-  if (S.token) { loadFriends(); refreshMe(); }
+  if (S.token) { loadFriends(); refreshMe(); syncPush(); }
 })();

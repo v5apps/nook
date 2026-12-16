@@ -8,6 +8,7 @@
 // 채팅 목록 갱신(Hub 알림)은 그다음에 따로 처리해서 전송 속도를 늦추지 않아요.
 
 import { DurableObject } from "cloudflare:workers";
+import { generateVapid, importVapid, sendPush } from "./webpush.js";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -188,6 +189,30 @@ export default {
         return json({ roomId: rid, title: them.name, peerId: them.id });
       }
 
+      // 푸시 알림
+      if (p === "/api/push/key" && m === "GET") {
+        const v = await dir(env).getVapid();
+        return json({ publicKey: v.publicKey });
+      }
+
+      if (p === "/api/push/subscribe" && m === "POST") {
+        const sub = cleanSub((await readBody(req)).subscription);
+        if (!sub) return fail(400, "알림 구독 정보가 올바르지 않아요");
+        await hub(env, uid).addSub(sub);
+        return json({ ok: true });
+      }
+
+      if (p === "/api/push/unsubscribe" && m === "POST") {
+        const endpoint = String((await readBody(req)).endpoint || "");
+        if (endpoint) await hub(env, uid).removeSub(endpoint);
+        return json({ ok: true });
+      }
+
+      if (p === "/api/push/test" && m === "POST") {
+        const sent = await hub(env, uid).testPush();
+        return json({ sent });
+      }
+
       if (p === "/api/chats" && m === "GET") {
         return json({ chats: await hub(env, uid).listChats() });
       }
@@ -198,6 +223,24 @@ export default {
     }
   },
 };
+
+function cleanSub(s) {
+  if (!s || typeof s !== "object") return null;
+  const endpoint = String(s.endpoint || "");
+  const keys = s.keys || {};
+  let u;
+  try {
+    u = new URL(endpoint);
+  } catch {
+    return null;
+  }
+  const local = u.hostname === "127.0.0.1" || u.hostname === "localhost";
+  if (u.protocol !== "https:" && !(local && u.protocol === "http:")) return null;
+  const p256dh = String(keys.p256dh || "");
+  const auth = String(keys.auth || "");
+  if (!/^[A-Za-z0-9_-]{80,100}$/.test(p256dh) || !/^[A-Za-z0-9_-]{16,30}$/.test(auth)) return null;
+  return { endpoint: endpoint.slice(0, 1000), p256dh, auth };
+}
 
 // ---------- Directory: 계정 ----------
 
@@ -220,6 +263,14 @@ export class Directory extends DurableObject {
     const v = b64url(crypto.getRandomValues(new Uint8Array(32)));
     this.sql.exec("INSERT INTO kv (k, v) VALUES ('secret', ?)", v);
     return v;
+  }
+
+  async getVapid() {
+    const row = this.sql.exec("SELECT v FROM kv WHERE k = 'vapid'").toArray()[0];
+    if (row) return JSON.parse(row.v);
+    const v = await generateVapid();
+    this.sql.exec("INSERT OR IGNORE INTO kv (k, v) VALUES ('vapid', ?)", JSON.stringify(v));
+    return JSON.parse(this.sql.exec("SELECT v FROM kv WHERE k = 'vapid'").one().v);
   }
 
   async signup(b) {
@@ -306,18 +357,90 @@ export class Hub extends DurableObject {
         read_seq INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE IF NOT EXISTS friends (id TEXT PRIMARY KEY, added INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS push_subs (
+        endpoint TEXT PRIMARY KEY, p256dh TEXT NOT NULL, auth TEXT NOT NULL, created INTEGER NOT NULL
+      );
     `);
+    this.env = env;
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   async fetch() {
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ visible: true, at: Date.now() });
     server.send(JSON.stringify({ t: "chats", chats: this.listChats() }));
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  webSocketMessage() {}
+  webSocketMessage(ws, raw) {
+    if (typeof raw !== "string") return;
+    let m;
+    try {
+      m = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (m.t === "vis") ws.serializeAttachment({ visible: !!m.visible, at: Date.now() });
+  }
+
+  // 앱이 지금 화면에 떠 있는지 (떠 있으면 푸시 대신 앱 안에서 보여줘요)
+  isActive() {
+    const now = Date.now();
+    for (const ws of this.ctx.getWebSockets()) {
+      const a = ws.deserializeAttachment() || {};
+      const pong = this.ctx.getWebSocketAutoResponseTimestamp(ws);
+      const last = Math.max(a.at || 0, pong ? pong.getTime() : 0);
+      if (a.visible && now - last < 45000) return true;
+    }
+    return false;
+  }
+
+  addSub(sub) {
+    this.sql.exec(
+      "INSERT OR REPLACE INTO push_subs (endpoint, p256dh, auth, created) VALUES (?, ?, ?, ?)",
+      sub.endpoint, sub.p256dh, sub.auth, Date.now()
+    );
+    return true;
+  }
+
+  removeSub(endpoint) {
+    this.sql.exec("DELETE FROM push_subs WHERE endpoint = ?", endpoint);
+    return true;
+  }
+
+  totalUnread() {
+    const row = this.sql.exec("SELECT SUM(MAX(0, last_seq - read_seq)) AS n FROM chats").toArray()[0];
+    return (row && row.n) || 0;
+  }
+
+  vapid() {
+    if (!this.vapidP) {
+      this.vapidP = dir(this.env).getVapid().then(importVapid);
+      this.vapidP.catch(() => (this.vapidP = null));
+    }
+    return this.vapidP;
+  }
+
+  async pushAll(payload) {
+    const subs = this.sql.exec("SELECT * FROM push_subs").toArray();
+    if (!subs.length) return 0;
+    const vapid = await this.vapid();
+    const subject = this.env.PUSH_SUBJECT || "https://github.com/v5apps/nook";
+    let sent = 0;
+    await Promise.all(subs.map(async (s) => {
+      try {
+        const res = await sendPush(s, payload, vapid, subject);
+        if (res.status === 404 || res.status === 410) this.removeSub(s.endpoint); // 더 이상 없는 기기
+        else if (res.ok) sent++;
+      } catch {}
+    }));
+    return sent;
+  }
+
+  testPush() {
+    return this.pushAll({ title: "Nook", body: "알림이 잘 와요!", roomId: null, badge: this.totalUnread() });
+  }
 
   webSocketClose(ws, code, reason) {
     try {
@@ -367,7 +490,7 @@ export class Hub extends DurableObject {
     return true;
   }
 
-  roomEvent(e) {
+  async roomEvent(e) {
     const cur = this.sql.exec("SELECT * FROM chats WHERE room_id = ?", e.roomId).toArray()[0];
     const r = cur
       ? { ...cur }
@@ -381,6 +504,7 @@ export class Hub extends DurableObject {
       r.last_sender = e.lastSender || "";
       r.last_at = e.lastAt || Date.now();
     }
+    const isNew = !!(e.lastSeq && e.lastSeq > (cur ? cur.last_seq : 0));
     if (e.readSeq != null && e.readSeq > r.read_seq) r.read_seq = e.readSeq;
     this.sql.exec(
       `INSERT OR REPLACE INTO chats (room_id, kind, title, peer_id, last_text, last_sender, last_at, last_seq, read_seq)
@@ -388,6 +512,15 @@ export class Hub extends DurableObject {
       r.room_id, r.kind, r.title, r.peer_id, r.last_text, r.last_sender, r.last_at, r.last_seq, r.read_seq
     );
     this.push({ t: "chat", chat: rowToChat(r) });
+    // 새 메시지인데 앱을 보고 있지 않으면 푸시 알림
+    if (e.notify && isNew && r.last_seq > r.read_seq && !this.isActive()) {
+      await this.pushAll({
+        title: r.kind === "dm" ? (e.lastSender || r.title) : r.title,
+        body: r.kind === "dm" ? r.last_text : `${e.lastSender}: ${r.last_text}`,
+        roomId: r.room_id,
+        badge: this.totalUnread(),
+      }).catch(() => {});
+    }
     return true;
   }
 }
@@ -574,6 +707,7 @@ export class Room extends DurableObject {
         lastAt: msg.at,
         lastSeq: msg.seq,
         readSeq: mem.id === msg.sender ? msg.seq : mem.readSeq,
+        notify: mem.id !== msg.sender,
       }).catch(() => {});
     }));
   }
