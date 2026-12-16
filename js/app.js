@@ -5,6 +5,18 @@
   // ---------- 기본 도구 ----------
   const $app = document.getElementById("app");
   const $toast = document.getElementById("toast");
+
+  // 화면 확대·축소 막기 (핀치, 사파리 제스처, Ctrl+휠, Ctrl+/-)
+  for (const t of ["gesturestart", "gesturechange", "gestureend"]) {
+    document.addEventListener(t, (e) => e.preventDefault(), { passive: false });
+  }
+  document.addEventListener("touchmove", (e) => { if (e.touches && e.touches.length > 1) e.preventDefault(); }, { passive: false });
+  window.addEventListener("wheel", (e) => { if (e.ctrlKey) e.preventDefault(); }, { passive: false });
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && ["+", "-", "=", "_", "0"].includes(e.key)) e.preventDefault();
+  });
+  const wideMQ = window.matchMedia("(min-width: 768px)");
+  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
   const LS = {
     get(k, d = null) { try { const v = localStorage.getItem("nook." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("nook." + k, JSON.stringify(v)); } catch {} },
@@ -125,6 +137,11 @@
     me: LS.get("me"),
     friends: LS.get("friends", []),
     chats: new Map((LS.get("chats", []) || []).map((c) => [c.roomId, c])),
+    chatsLoaded: LS.get("chats", null) !== null,
+    friendsLoaded: LS.get("friends", null) !== null,
+    prevUnread: new Map(),
+    shell: null,
+    sideView: "chats",
     hub: null,
     room: null,
     view: null,
@@ -228,6 +245,9 @@
     S.me = null;
     S.friends = [];
     S.chats = new Map();
+    S.chatsLoaded = false;
+    S.friendsLoaded = false;
+    S.shell = null;
     for (const k of ["token", "me", "friends", "chats", "pushOn"]) LS.del(k);
     location.hash = "";
     render();
@@ -241,6 +261,7 @@
     if (S.hub || !S.token) return;
     S.hub = new Live(`${wsBase()}/ws/hub?token=${encodeURIComponent(S.token)}`, (d) => {
       if (d.t === "chats") {
+        S.chatsLoaded = true;
         S.chats = new Map(d.chats.map((c) => [c.roomId, c]));
         saveChats();
         refreshLists();
@@ -388,6 +409,7 @@
     try {
       const { friends } = await api("/api/friends");
       S.friends = friends;
+      S.friendsLoaded = true;
       LS.set("friends", friends);
       refreshLists();
     } catch (e) {
@@ -412,28 +434,77 @@
     return { view: "chats" };
   }
 
+  // 화면 뼈대: 왼쪽(목록) + 오른쪽(채팅방). 폰에서는 둘이 옆으로 밀리며 바뀌고, 넓은 화면에서는 나란히 보여요.
+  function ensureShell() {
+    if (S.shell && $app.contains(S.shell.root)) return S.shell;
+    const side = h("aside", { class: "side" });
+    const main = h("main", { class: "main" }, placeholder());
+    const root = h("div", { class: "shell" }, side, main);
+    $app.replaceChildren(root);
+    S.shell = { root, side, main, sideView: null };
+    return S.shell;
+  }
+
+  function placeholder() {
+    return h("div", { class: "pane-empty" },
+      h("img", { src: "icons/icon-192.png", alt: "" }),
+      h("strong", null, "대화를 골라 주세요"),
+      h("span", null, "왼쪽 목록에서 채팅방을 누르면 여기에 열려요"));
+  }
+
   function render() {
     if (!S.token || !S.me) {
-      if (S.room && S.room.live) S.room.live.close();
-      S.room = null;
+      leaveRoom();
+      S.shell = null;
       S.view = "auth";
       $app.replaceChildren(authScreen());
       return;
     }
     startHub();
+    const sh = ensureShell();
     const r = route();
-    if (r.view !== "room" && S.room) leaveRoom();
+    if (r.view !== "room") S.sideView = r.view;
     S.view = r.view;
     if (r.view === "room") {
       if (!S.room || S.room.id !== r.id) enterRoom(r.id);
-      return;
+      sh.root.classList.add("in-room");
+    } else {
+      sh.root.classList.remove("in-room");
+      if (S.room) {
+        leaveRoom();
+        const old = sh.main.firstChild;
+        const swap = () => { if (!S.room && sh.main.firstChild === old) sh.main.replaceChildren(placeholder()); };
+        if (wideMQ.matches || reduceMotion.matches) swap(); else setTimeout(swap, 380);
+      }
     }
-    const screen = r.view === "friends" ? friendsScreen() : r.view === "settings" ? settingsScreen() : chatsScreen();
-    $app.replaceChildren(h("div", { class: "screen" }, screen, tabbar(r.view)));
+    renderSide();
     updateTitle();
   }
 
-  // 목록만 다시 그리기 (채팅방 안에서는 건드리지 않음)
+  function renderSide() {
+    const sh = S.shell;
+    if (!sh) return;
+    const view = S.sideView || "chats";
+    const same = sh.sideView === view;
+    const oldList = sh.side.querySelector(".list");
+    const top = same && oldList ? oldList.scrollTop : 0;
+    const search = sh.side.querySelector(".search input");
+    const q = same && search ? search.value : "";
+    const focused = same && search && document.activeElement === search;
+    const content = view === "friends" ? friendsScreen() : view === "settings" ? settingsScreen() : chatsScreen();
+    const list = h("div", { class: "list" }, content);
+    list.addEventListener("scroll", () => list.classList.toggle("scrolled", list.scrollTop > 4), { passive: true });
+    const screen = h("div", { class: "screen" + (!same && sh.sideView ? " enter" : "") }, list, tabbar(view));
+    sh.side.replaceChildren(screen);
+    sh.sideView = view;
+    list.scrollTop = top;
+    list.classList.toggle("scrolled", top > 4);
+    const s2 = sh.side.querySelector(".search input");
+    if (s2 && q) { s2.value = q; s2.dispatchEvent(new Event("input")); }
+    if (s2 && focused) s2.focus();
+  }
+
+  // 목록만 다시 그리기 (설정 화면은 입력 중일 수 있어서 탭 배지만 바꿔요)
   let refreshQueued = false;
   function refreshLists() {
     updateTitle();
@@ -441,18 +512,12 @@
     refreshQueued = true;
     requestAnimationFrame(() => {
       refreshQueued = false;
-      if (S.view === "chats" || S.view === "friends") {
-        const keepScroll = $app.querySelector(".list");
-        const top = keepScroll ? keepScroll.scrollTop : 0;
-        const search = $app.querySelector(".search input");
-        const q = search ? search.value : "";
-        const focused = search && document.activeElement === search;
-        render();
-        const list = $app.querySelector(".list");
-        if (list) list.scrollTop = top;
-        const s2 = $app.querySelector(".search input");
-        if (s2 && q) { s2.value = q; s2.dispatchEvent(new Event("input")); }
-        if (s2 && focused) s2.focus();
+      if (!S.shell) return;
+      const view = S.shell.sideView;
+      if (view === "chats" || view === "friends") renderSide();
+      else {
+        const tb = S.shell.side.querySelector(".tabbar");
+        if (tb) tb.replaceWith(tabbar(view));
       }
     });
   }
@@ -477,7 +542,7 @@
       "aria-current": active === id ? "page" : null,
     }, icon(active === id ? ic + "On" : ic, 26, 1.8), label,
       id === "chats" && unread ? h("span", { class: "badge", "aria-label": `안 읽은 메시지 ${unread}개` }, unread > 99 ? "99+" : unread) : null);
-    return h("nav", { class: "tabbar", "aria-label": "탭" },
+    return h("nav", { class: "tabbar glass", "aria-label": "탭" },
       tab("friends", "친구", "friends"),
       tab("chats", "채팅", "chats"),
       h("a", { class: "tab" + (active === "settings" ? " active" : ""), href: "#/settings", "aria-current": active === "settings" ? "page" : null }, icon("settings", 26, 1.8), "설정"));
@@ -498,6 +563,7 @@
 
     function setMode(m) {
       mode = m;
+      segWrap.dataset.mode = m;
       segLogin.className = m === "login" ? "on" : "";
       segSignup.className = m === "signup" ? "on" : "";
       segLogin.setAttribute("aria-pressed", m === "login");
@@ -537,25 +603,26 @@
       }
     }
 
+    const segWrap = h("div", { class: "seg", role: "group", "aria-label": "로그인 또는 회원가입" }, segLogin, segSignup);
     setMode("login");
-    return h("div", { class: "auth" },
+    return h("div", { class: "auth" }, h("div", { class: "auth-card glass" },
       h("div", { class: "brand" },
         h("img", { src: "icons/icon-192.png", alt: "" }),
         h("h1", null, "Nook"),
         h("p", null, "우리끼리의 아늑한 메신저")),
-      h("div", { class: "seg", role: "group", "aria-label": "로그인 또는 회원가입" }, segLogin, segSignup),
+      segWrap,
       h("form", { class: "stack", onsubmit: onSubmit },
         h("label", { class: "field" }, h("span", null, "아이디"), idIn),
         nameField,
         h("label", { class: "field" }, h("span", null, "비밀번호"), pwIn),
         fixedApi ? null : h("label", { class: "field" }, h("span", null, "서버 주소"), apiIn, h("small", null, "Cloudflare에 올린 Nook 서버 주소예요. 한 번만 입력하면 돼요.")),
         err,
-        submit));
+        submit)));
   }
 
   // ---------- 채팅 목록 ----------
   function chatsScreen() {
-    const listEl = h("div", { class: "list" });
+    const listEl = h("div", { class: "rows" });
     const search = h("input", { type: "search", "aria-label": "채팅 검색", placeholder: "검색", oninput: () => fill(search.value) });
     function fill(q) {
       q = (q || "").trim().toLowerCase();
@@ -563,6 +630,10 @@
         .filter((c) => c.lastSeq > 0)
         .filter((c) => !q || (c.title || "").toLowerCase().includes(q) || (c.lastText || "").toLowerCase().includes(q))
         .sort((a, b) => b.lastAt - a.lastAt);
+      if (!items.length && !S.chatsLoaded && !q) {
+        listEl.replaceChildren(...skeletonRows(6, 52));
+        return;
+      }
       if (!items.length) {
         listEl.replaceChildren(q
           ? h("div", { class: "empty" }, "검색 결과가 없어요")
@@ -571,10 +642,11 @@
         return;
       }
       listEl.replaceChildren(...items.map(chatRow));
+      for (const c of items) S.prevUnread.set(c.roomId, c.unread || 0);
     }
     fill("");
     return [
-      h("header", { class: "top" },
+      h("header", { class: "top glass" },
         h("h1", null, "채팅"),
         h("div", { class: "top-actions" }, h("button", { class: "icon-btn", type: "button", "aria-label": "새 채팅", onclick: newChatSheet }, icon("compose", 20)))),
       pushBanner(),
@@ -585,11 +657,21 @@
 
   function friendById(id) { return S.friends.find((f) => f.id === id); }
 
+  function skeletonRows(n, size) {
+    return Array.from({ length: n }, (_, i) => h("div", { class: "row skeleton-row", "aria-hidden": "true" },
+      h("span", { class: "sk", style: `width:${size}px;height:${size}px;border-radius:50%;flex:none` }),
+      h("div", { class: "row-main" },
+        h("span", { class: "sk", style: `width:${38 + (i * 17) % 30}%;height:14px` }),
+        h("span", { class: "sk", style: `width:${55 + (i * 23) % 35}%;height:12px` }))));
+  }
+
   function chatRow(c) {
     const friend = friendById(c.peerId);
     const unread = S.room && S.room.id === c.roomId ? 0 : c.unread;
+    const bump = unread > (S.prevUnread.get(c.roomId) || 0);
+    const active = S.room && S.room.id === c.roomId;
     const preview = c.lastSender && c.kind !== "dm" ? `${c.lastSender}: ${c.lastText}` : c.lastText;
-    return h("a", { class: "row", href: "#/room/" + encodeURIComponent(c.roomId) },
+    return h("a", { class: "row" + (active ? " active" : ""), href: "#/room/" + encodeURIComponent(c.roomId), "aria-current": active ? "true" : null },
       avatar({ id: c.peerId || c.roomId, name: c.title }, 52, { online: friend && friend.online }),
       h("div", { class: "row-main" },
         h("div", { class: "row-top" },
@@ -597,14 +679,14 @@
           h("span", { class: "row-time" }, listTime(c.lastAt))),
         h("div", { class: "row-bottom" },
           h("span", { class: "row-sub" }, preview || ""),
-          unread ? h("span", { class: "badge", "aria-label": `안 읽은 메시지 ${unread}개` }, unread > 999 ? "999+" : unread) : null)));
+          unread ? h("span", { class: "badge" + (bump ? " bump" : ""), "aria-label": `안 읽은 메시지 ${unread}개` }, unread > 999 ? "999+" : unread) : null)));
   }
 
   // ---------- 친구 ----------
   function friendsScreen() {
     const me = S.me;
     const online = S.friends.filter((f) => f.online);
-    const list = h("div", { class: "list" },
+    const list = h("div", { class: "rows" },
       h("button", { class: "me-card", type: "button", onclick: () => (location.hash = "#/settings") },
         avatar(me, 60, { me: true }),
         h("div", { style: "flex:1;min-width:0;display:flex;flex-direction:column;gap:3px" },
@@ -619,7 +701,9 @@
             avatar(f, 56, { online: true }), h("span", { class: "n" }, f.name)))),
       ] : null,
       h("h2", { class: "section-title" }, `친구 ${S.friends.length}`),
-      S.friends.length
+      !S.friends.length && !S.friendsLoaded
+        ? skeletonRows(5, 44)
+        : S.friends.length
         ? [...S.friends].sort((a, b) => a.name.localeCompare(b.name, "ko")).map((f) =>
             h("button", { class: "row", type: "button", style: "min-height:60px;padding-top:8px;padding-bottom:8px", onclick: () => profileSheet(f) },
               avatar(f, 44, { online: f.online }),
@@ -630,7 +714,7 @@
             "친구의 아이디를 알면 바로 추가할 수 있어요.",
             h("div", null, h("button", { class: "btn primary", type: "button", onclick: addFriendSheet }, "아이디로 친구 추가"))));
     return [
-      h("header", { class: "top" },
+      h("header", { class: "top glass" },
         h("h1", null, "친구"),
         h("div", { class: "top-actions" }, h("button", { class: "icon-btn", type: "button", "aria-label": "아이디로 친구 추가", onclick: addFriendSheet }, icon("addFriend", 21)))),
       list,
@@ -639,11 +723,15 @@
 
   function openSheet(...content) {
     const prev = document.activeElement;
-    const sheet = h("div", { class: "sheet", role: "dialog", "aria-modal": "true" }, h("div", { class: "grab" }), ...content);
+    const sheet = h("div", { class: "sheet glass", role: "dialog", "aria-modal": "true" }, h("div", { class: "grab" }), ...content);
     const back = h("div", { class: "backdrop", onclick: (e) => { if (e.target === back) close(); } }, sheet);
     function onKey(e) { if (e.key === "Escape") close(); }
+    let closed = false;
     function close() {
-      back.remove();
+      if (closed) return;
+      closed = true;
+      back.classList.add("closing");
+      setTimeout(() => back.remove(), reduceMotion.matches ? 0 : 200);
       document.removeEventListener("keydown", onKey);
       if (prev && prev.focus) try { prev.focus(); } catch {}
     }
@@ -723,8 +811,8 @@
     const err = h("p", { class: "err", role: "alert" });
     const save = h("button", { class: "btn primary", type: "submit" }, "저장");
     return [
-      h("header", { class: "top" }, h("h1", null, "설정")),
-      h("div", { class: "list" },
+      h("header", { class: "top glass" }, h("h1", null, "설정")),
+      h("div", { class: "rows" },
         h("div", { class: "settings" },
           h("form", { class: "card", onsubmit: async (e) => {
             e.preventDefault();
@@ -770,6 +858,8 @@
       loadingMore: false,
       connected: false,
       typingOn: false,
+      loaded: false,
+      seen: new Set(),
     };
     S.room = R;
 
@@ -804,18 +894,27 @@
       if (R.list.scrollTop < 60) loadMore();
     }, { passive: true });
 
-    $app.replaceChildren(h("div", { class: "screen" },
-      h("header", { class: "room-head" },
-        h("a", { class: "icon-btn plain back", href: "#/chats", "aria-label": "뒤로" }, icon("back", 24, 2.2)),
-        R.avatarSlot,
-        h("div", { class: "room-title" }, R.nameEl, R.stateEl)),
-      R.connBar,
-      R.list,
-      R.typingRow,
-      h("div", { class: "composer" },
-        h("button", { class: "icon-btn", type: "button", "aria-label": "사진·파일 보내기", onclick: () => toast("사진·파일 보내기는 다음 업데이트에서 추가돼요") }, icon("plus", 22)),
-        h("label", { class: "input-wrap" }, R.input),
-        R.sendBtn)));
+    // 머리말과 입력창은 반투명 유리처럼 메시지 위에 떠 있어요
+    const head = h("header", { class: "room-head glass" },
+      h("a", { class: "icon-btn plain back", href: "#/" + (S.sideView || "chats"), "aria-label": "뒤로" }, icon("back", 24, 2.2)),
+      R.avatarSlot,
+      h("div", { class: "room-title" }, R.nameEl, R.stateEl));
+    const composer = h("div", { class: "composer glass" },
+      h("button", { class: "icon-btn", type: "button", "aria-label": "사진·파일 보내기", onclick: () => toast("사진·파일 보내기는 다음 업데이트에서 추가돼요") }, icon("plus", 22)),
+      h("label", { class: "input-wrap" }, R.input),
+      R.sendBtn);
+    R.el = h("div", { class: "room" + (S.shell.main.querySelector(".room") ? " swap" : "") }, R.list, head, R.connBar, composer);
+    S.shell.main.replaceChildren(R.el);
+    if ("ResizeObserver" in window) {
+      R.ro = new ResizeObserver(() => {
+        const stick = nearBottom(R);
+        R.el.style.setProperty("--head-h", head.offsetHeight + "px");
+        R.el.style.setProperty("--comp-h", composer.offsetHeight + "px");
+        if (stick) R.list.scrollTop = R.list.scrollHeight;
+      });
+      R.ro.observe(head);
+      R.ro.observe(composer);
+    }
 
     renderMessages(true);
     updateHeader();
@@ -839,6 +938,7 @@
     clearTimeout(R.peerTypingTimer);
     clearTimeout(R.typingTimer);
     if (R.live) R.live.close();
+    if (R.ro) R.ro.disconnect();
     S.room = null;
   }
 
@@ -865,6 +965,11 @@
     setTyping(false);
     R.live.send({ t: "send", cid: m.cid, text: m.text });
     renderMessages(true);
+    // 보내기 버튼 살짝 튀어 오르기 + 진동(안드로이드)
+    R.sendBtn.classList.remove("fly");
+    void R.sendBtn.offsetWidth;
+    R.sendBtn.classList.add("fly");
+    if (navigator.vibrate) try { navigator.vibrate(8); } catch {}
   }
 
   function typingPing() {
@@ -924,6 +1029,9 @@
       }
       R.present = d.present || [];
       R.msgs = d.messages.slice();
+      for (const m of R.msgs) R.seen.add(msgKey(m));
+      for (const m of R.pending.values()) R.seen.add(msgKey(m));
+      R.loaded = true;
       R.hasMore = d.messages.length >= 60;
       // 확인 못 받은 메시지: 이미 저장된 건 정리하고 나머지는 다시 보내기
       for (const m of R.msgs) if (m.sender === S.me.id && R.pending.has(m.cid)) R.pending.delete(m.cid);
@@ -963,10 +1071,10 @@
     if (d.t === "history") {
       const before = R.list.scrollHeight - R.list.scrollTop;
       let added = 0;
-      for (const m of d.messages) if (insertMsg(R, m)) added++;
+      for (const m of d.messages) { R.seen.add(msgKey(m)); if (insertMsg(R, m)) added++; }
       R.hasMore = d.messages.length >= 50;
       R.loadingMore = false;
-      renderMessages(false);
+      drawMessages(false);
       R.list.scrollTop = R.list.scrollHeight - before;
       if (!added) R.hasMore = false;
     }
@@ -1010,15 +1118,28 @@
     });
   }
 
+  const msgKey = (m) => m.cid || "s" + m.seq;
+
+  function skeletonBubbles() {
+    const widths = [46, 62, 38, 70, 52, 34];
+    return widths.map((w, i) => h("div", { class: "msg " + (i % 3 === 1 ? "mine" : "theirs") + " gap", "aria-hidden": "true" },
+      h("span", { class: "sk bubble-sk", style: `width:${w}%` })));
+  }
+
   function drawMessages(stickBottom) {
     const R = S.room;
     if (!R) return;
     const stick = stickBottom || nearBottom(R);
+    if (!R.loaded && !R.pending.size) {
+      R.inner.replaceChildren(...skeletonBubbles(), R.typingRow);
+      R.list.scrollTop = R.list.scrollHeight;
+      return;
+    }
     const all = [...R.msgs, ...[...R.pending.values()].filter((p) => !R.msgs.some((m) => m.cid === p.cid))];
     const others = Object.keys(R.names).filter((id) => id !== S.me.id);
     const nodes = [];
     if (R.hasMore) nodes.push(h("div", { class: "loading-more" }, R.loadingMore ? "불러오는 중…" : "위로 올리면 이전 대화를 불러와요"));
-    if (!all.length) nodes.push(h("div", { class: "empty" }, h("strong", null, `${R.title || "친구"}님과의 대화`), "첫 메시지를 보내 보세요."));
+    if (!all.length) nodes.push(h("div", { class: "empty fade-in" }, h("strong", null, `${R.title || "친구"}님과의 대화`), "첫 메시지를 보내 보세요."));
     let prevDay = null;
     all.forEach((m, i) => {
       const dk = dayKey(m.at);
@@ -1039,10 +1160,13 @@
       if (!sameAsNext && !m.pending) metaKids.push(h("span", { class: "time" }, clock(m.at)));
       const meta = metaKids.length ? h("div", { class: "meta" }, metaKids) : null;
       const bubble = h("div", { class: "bubble" }, richText(m.text));
-      nodes.push(h("div", { class: "msg " + (mine ? "mine" : "theirs") + (m.pending ? " pending" : "") + (newGroup && i ? " gap" : "") },
+      const key = msgKey(m);
+      const fresh = !R.seen.has(key);
+      if (fresh) R.seen.add(key);
+      nodes.push(h("div", { class: "msg " + (mine ? "mine" : "theirs") + (m.pending ? " pending" : "") + (newGroup && i ? " gap" : "") + (fresh ? " pop" : "") },
         mine ? [meta, bubble] : [bubble, meta]));
     });
-    R.inner.replaceChildren(...nodes);
+    R.inner.replaceChildren(...nodes, R.typingRow);
     if (stick) R.list.scrollTop = R.list.scrollHeight;
   }
 
@@ -1053,7 +1177,7 @@
     if (document.visibilityState === "visible") {
       if (S.hub) S.hub.nudge();
       if (S.room) { S.room.live.nudge(); markRead(); }
-      if (S.token && S.view === "friends") loadFriends();
+      if (S.token && S.sideView === "friends") loadFriends();
     }
   });
   window.addEventListener("online", () => { if (S.hub) S.hub.nudge(); if (S.room) S.room.live.nudge(); });
