@@ -18,7 +18,8 @@ const CORS = {
 };
 
 const ID_RE = /^[a-z0-9_]{3,20}$/;
-const ROOM_RE = /^(dm\.[a-z0-9_]{3,20}\.[a-z0-9_]{3,20}|g\.[A-Za-z0-9_-]{16})$/;
+const ROOM_RE = /^(dm\.[a-z0-9_]{3,20}\.[a-z0-9_]{3,20}|[go]\.[A-Za-z0-9_-]{16})$/;
+const OPEN_RE = /^o\.[A-Za-z0-9_-]{16}$/;
 const FILE_RE = /^[A-Za-z0-9_-]{22}$/;
 const FILE_URL_RE = /^https?:\/\/[^\s/]+\/f\/[A-Za-z0-9_-]{22}\/\S{0,300}$/;
 const MAX_TEXT = 4000;
@@ -261,6 +262,54 @@ export default {
         return json({ ok: true });
       }
 
+      // 오픈채팅
+      if (p === "/api/open" && m === "GET") {
+        return json({ rooms: await dir(env).openSearch(url.searchParams.get("q") || "") });
+      }
+
+      if (p === "/api/open" && m === "POST") {
+        const b = await readBody(req);
+        const title = String(b.name || "").trim().slice(0, 30);
+        if (!title) return fail(400, "방 이름을 입력해 주세요");
+        const [me] = await dir(env).getUsers([uid]);
+        if (!me) return fail(401, "다시 로그인해 주세요");
+        const rid = "o." + randomId(12);
+        const r = room(env, rid);
+        await r.setup({ id: rid, kind: "open", title, desc: String(b.desc || "").trim().slice(0, 120), by: { id: me.id, name: me.name }, members: [{ id: me.id, name: me.name }] });
+        await dir(env).openSave(await r.openState());
+        return json({ roomId: rid, title });
+      }
+
+      if (p.startsWith("/api/open/") && m === "POST") {
+        const action = p.slice("/api/open/".length);
+        const rid = url.searchParams.get("room") || "";
+        const b = action === "cover" ? {} : await readBody(req);
+        const roomId = rid || String(b.roomId || "");
+        if (!OPEN_RE.test(roomId)) return fail(400, "오픈채팅방을 찾을 수 없어요");
+        const r = room(env, roomId);
+        const [me] = await dir(env).getUsers([uid]);
+        if (!me) return fail(401, "다시 로그인해 주세요");
+        let out;
+        if (action === "join") out = await r.join({ id: me.id, name: me.name });
+        else if (action === "leave") {
+          out = await r.leaveOpen({ id: me.id, name: me.name });
+          if (!out.error) await hub(env, uid).removeChat(roomId);
+        } else if (action === "kick") {
+          const target = normId(b.id);
+          out = await r.kick(uid, target);
+          if (!out.error) await hub(env, target).removeChat(roomId).catch(() => {});
+        } else if (action === "update") out = await r.updateOpen(uid, { title: b.name, desc: b.desc, cover: b.cover });
+        else if (action === "cover") {
+          if (!(await r.isOwner(uid))) return fail(403, "방장만 바꿀 수 있어요");
+          const up = await storeUpload(env, req, { uid, rid: roomId, max: MAX_COVER, onlyImage: true });
+          if (up.error) return fail(up.status, up.error);
+          out = await r.updateOpen(uid, { cover: up.file.url });
+        } else return fail(404, "not found");
+        if (out.error) return fail(403, out.error);
+        await dir(env).openSave(out);
+        return json({ roomId, room: out });
+      }
+
       if (p === "/api/friends" && m === "GET") {
         const myHub = hub(env, uid);
         const [ids, reqs] = await Promise.all([myHub.friendIds(), myHub.requests()]);
@@ -415,6 +464,10 @@ export class Directory extends DurableObject {
     const cols = this.sql.exec("PRAGMA table_info(users)").toArray().map((c) => c.name);
     if (!cols.includes("avatar")) this.sql.exec("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''");
     if (!cols.includes("cover")) this.sql.exec("ALTER TABLE users ADD COLUMN cover TEXT NOT NULL DEFAULT ''");
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS open_rooms (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, desc TEXT NOT NULL DEFAULT '', owner TEXT NOT NULL,
+      cover TEXT NOT NULL DEFAULT '', members INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL
+    )`);
   }
 
   getSecret() {
@@ -465,15 +518,35 @@ export class Directory extends DurableObject {
     return { user: { id: row.id, name: row.name, status: row.status, avatar: row.avatar || "", cover: row.cover || "" } };
   }
 
+  openSave(r) {
+    if (!r || !r.id) return true;
+    if (!r.members) { this.sql.exec("DELETE FROM open_rooms WHERE id = ?", r.id); return true; }
+    this.sql.exec(
+      `INSERT INTO open_rooms (id, name, desc, owner, cover, members, created) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, desc = excluded.desc, owner = excluded.owner, cover = excluded.cover, members = excluded.members`,
+      r.id, r.title || "", r.desc || "", r.owner || "", r.cover || "", r.members, Date.now()
+    );
+    return true;
+  }
+
+  openSearch(q) {
+    q = String(q || "").trim().slice(0, 40);
+    const rows = q
+      ? this.sql.exec("SELECT * FROM open_rooms WHERE name LIKE ? ESCAPE '\\' OR desc LIKE ? ESCAPE '\\' ORDER BY members DESC, created DESC LIMIT 50",
+          "%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%", "%" + q.replace(/[\\%_]/g, (c) => "\\" + c) + "%").toArray()
+      : this.sql.exec("SELECT * FROM open_rooms ORDER BY members DESC, created DESC LIMIT 30").toArray();
+    return rows.map((r) => ({ id: r.id, title: r.name, desc: r.desc, owner: r.owner, cover: r.cover, members: r.members }));
+  }
+
   getUsers(ids) {
     const list = [...new Set((ids || []).filter((x) => ID_RE.test(x)))];
     const out = [];
     for (let i = 0; i < list.length; i += 90) {
       const chunk = list.slice(i, i + 90);
       const rows = this.sql
-        .exec(`SELECT id, name, status, avatar, cover FROM users WHERE id IN (${chunk.map(() => "?").join(",")})`, ...chunk)
+        .exec(`SELECT id, name, status, avatar, cover, created FROM users WHERE id IN (${chunk.map(() => "?").join(",")})`, ...chunk)
         .toArray();
-      for (const r of rows) out.push({ id: r.id, name: r.name, status: r.status, avatar: r.avatar || "", cover: r.cover || "" });
+      for (const r of rows) out.push({ id: r.id, name: r.name, status: r.status, avatar: r.avatar || "", cover: r.cover || "", created: r.created || 0 });
     }
     return out;
   }
@@ -847,6 +920,7 @@ export class Room extends DurableObject {
       );
       CREATE INDEX IF NOT EXISTS messages_cid ON messages (cid);
       CREATE TABLE IF NOT EXISTS reactions (seq INTEGER NOT NULL, uid TEXT NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY (seq, uid));
+      CREATE TABLE IF NOT EXISTS bans (id TEXT PRIMARY KEY);
     `);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -861,10 +935,17 @@ export class Room extends DurableObject {
   }
 
   info() {
-    return { id: this.getMeta("id"), kind: this.getMeta("kind"), title: this.getMeta("title") || "" };
+    const kind = this.getMeta("kind");
+    const out = { id: this.getMeta("id"), kind, title: this.getMeta("title") || "" };
+    if (kind === "open") {
+      out.owner = this.getMeta("owner") || "";
+      out.desc = this.getMeta("desc") || "";
+      out.cover = this.getMeta("cover") || "";
+    }
+    return out;
   }
 
-  async setup({ id, kind, title, members, by }) {
+  async setup({ id, kind, title, members, by, desc }) {
     const fresh = !this.getMeta("id");
     if (fresh) {
       this.setMeta("id", id);
@@ -877,8 +958,81 @@ export class Room extends DurableObject {
         m.id, m.name
       );
     }
+    if (fresh && kind === "open" && by) {
+      this.setMeta("owner", by.id);
+      if (desc) this.setMeta("desc", desc);
+    }
     if (fresh && kind === "group" && by) await this.system(`${by.name}님이 그룹을 만들었어요`, by.id);
+    if (fresh && kind === "open" && by) await this.system(`${by.name}님이 오픈채팅방을 만들었어요`, by.id);
     return true;
+  }
+
+  // ---------- 오픈채팅 ----------
+  openState() {
+    return { ...this.info(), members: this.members().length };
+  }
+
+  async join(user) {
+    if (this.getMeta("kind") !== "open") return { error: "들어갈 수 없는 대화방이에요" };
+    if (this.sql.exec("SELECT 1 FROM bans WHERE id = ?", user.id).toArray().length) return { error: "방장이 내보낸 방이라 다시 들어갈 수 없어요" };
+    if (this.isMember(user.id)) return { ok: true, ...this.openState() };
+    if (this.members().length >= 300) return { error: "방이 꽉 찼어요 (최대 300명)" };
+    this.sql.exec("INSERT INTO members (id, name, read_seq) VALUES (?, ?, ?)", user.id, user.name, this.lastSeq());
+    this.broadcast({ t: "members", members: this.members() });
+    await this.system(`${user.name}님이 들어왔어요`, user.id);
+    return { ok: true, ...this.openState() };
+  }
+
+  async leaveOpen(user) {
+    if (this.getMeta("kind") !== "open") return { error: "나갈 수 없는 대화방이에요" };
+    await this.removeMember(user);
+    const rest = this.sql.exec("SELECT id, name FROM members ORDER BY rowid").toArray();
+    if (this.getMeta("owner") === user.id && rest.length) {
+      this.setMeta("owner", rest[0].id);
+      this.broadcast({ t: "meta", room: this.info() });
+      await this.system(`${rest[0].name}님이 새 방장이 됐어요`, null);
+    }
+    return { ok: true, ...this.openState() };
+  }
+
+  async kick(byId, targetId) {
+    if (this.getMeta("kind") !== "open" || this.getMeta("owner") !== byId) return { error: "방장만 내보낼 수 있어요" };
+    if (targetId === byId) return { error: "나 자신은 내보낼 수 없어요" };
+    const t = this.sql.exec("SELECT id, name FROM members WHERE id = ?", targetId).toArray()[0];
+    if (!t) return { error: "이 방에 없는 사람이에요" };
+    this.sql.exec("INSERT OR IGNORE INTO bans (id) VALUES (?)", targetId);
+    this.sql.exec("DELETE FROM members WHERE id = ?", targetId);
+    for (const ws of this.ctx.getWebSockets(targetId)) {
+      try { ws.send(JSON.stringify({ t: "kicked" })); ws.close(4003, "kicked"); } catch {}
+    }
+    this.broadcast({ t: "members", members: this.members() });
+    await this.system(`방장이 ${t.name}님을 내보냈어요`, byId);
+    return { ok: true, ...this.openState() };
+  }
+
+  isOwner(uid) {
+    return this.getMeta("kind") === "open" && this.getMeta("owner") === uid;
+  }
+
+  async updateOpen(byId, b) {
+    if (!this.isOwner(byId)) return { error: "방장만 바꿀 수 있어요" };
+    const before = this.info();
+    if (b.title != null) {
+      const t = String(b.title).trim().slice(0, 30);
+      if (!t) return { error: "방 이름을 입력해 주세요" };
+      this.setMeta("title", t);
+    }
+    if (b.desc != null) this.setMeta("desc", String(b.desc).trim().slice(0, 120));
+    if (b.cover != null) {
+      const c = String(b.cover);
+      if (c && !FILE_URL_RE.test(c)) return { error: "배경 사진 주소가 올바르지 않아요" };
+      this.setMeta("cover", c);
+    }
+    const now = this.info();
+    this.broadcast({ t: "meta", room: now });
+    if (now.title !== before.title) await this.system(`방 이름이 '${now.title}'(으)로 바뀌었어요`, byId);
+    else if (now.cover !== before.cover) await this.system(now.cover ? "방장이 방 배경을 바꿨어요" : "방장이 방 배경을 지웠어요", byId);
+    return { ok: true, ...this.openState() };
   }
 
   isMember(uid) {
@@ -1090,7 +1244,7 @@ export class Room extends DurableObject {
         await Promise.all(members.map((mem) => {
           const other = kind === "dm" ? members.find((x) => x.id !== mem.id) : null;
           return hub(this.env, mem.id).roomEvent({
-            roomId, kind, title: kind === "group" ? title : other ? other.name : "", peerId: other ? other.id : null,
+            roomId, kind, title: kind !== "dm" ? title : other ? other.name : "", peerId: other ? other.id : null,
             lastText: "메시지를 보내지 않았어요", lastSender: sender ? sender.name : "", lastAt: row.at, lastSeq: seq, notify: false,
           }).catch(() => {});
         }));
@@ -1108,7 +1262,7 @@ export class Room extends DurableObject {
       return hub(this.env, mem.id).roomEvent({
         roomId,
         kind,
-        title: kind === "group" ? title : other ? other.name : "",
+        title: kind !== "dm" ? title : other ? other.name : "",
         peerId: other ? other.id : null,
         lastText: text,
         lastSender: sender ? sender.name : "",
