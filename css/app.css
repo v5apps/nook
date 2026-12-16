@@ -1234,3 +1234,86 @@ form.stack { display: flex; flex-direction: column; gap: 14px; }
   .shell.in-room .room.has-bg .room-bg { position: fixed; top: 0; left: 0; right: 0; bottom: auto; height: 100lvh; }
 }
 html { background: var(--bg); }
+
+/* ---------- 앱 안 확인 창 ---------- */
+.alert-back {
+  position: fixed; inset: 0; z-index: 40;
+  display: flex; align-items: center; justify-content: center; padding: 24px;
+  background: rgba(0, 0, 0, 0.28);
+  animation: dimIn 0.2s ease;
+}
+.alert-back.closing { animation: dimOut 0.2s ease forwards; }
+.alert {
+  width: min(100%, 320px); padding: 22px 18px 18px;
+  border-radius: 30px; border: 1px solid var(--glass-line);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: saturate(180%) blur(14px); backdrop-filter: saturate(180%) blur(14px);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+  text-align: center;
+  animation: alertIn 0.42s var(--spring);
+}
+.alert-back.closing .alert { animation: alertOut 0.2s ease forwards; }
+@keyframes alertIn { from { transform: scale(0.82); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+@keyframes alertOut { to { transform: scale(0.92); opacity: 0; } }
+.alert h2 { margin: 0 4px; font-size: 18px; font-weight: 800; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.alert p { margin: 8px 4px 0; font-size: 14px; line-height: 1.5; color: var(--sub); }
+/* 안쪽 버튼 둥글기 = 바깥 30 − 여백 18 */
+.alert-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 20px; }
+.alert-actions .btn { height: 48px; border-radius: 999px; padding: 0 12px; }
+.btn.danger-fill { background: rgba(214, 64, 52, 0.9); color: #FFFFFF; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 6px 16px rgba(214, 64, 52, 0.25); }
+.btn.danger-fill:active { background: rgba(190, 50, 40, 0.95); }
+
+/* ---------- 버튼·탭·검색창·입력창 전부 유리 (애플식: 비치는 바탕 + 블러 + 가장자리 빛) ---------- */
+:root {
+  --ctl-fill: rgba(120, 120, 128, 0.12);
+  --ctl-fill-press: rgba(120, 120, 128, 0.2);
+  --ctl-edge: inset 0 0 0 0.5px rgba(255, 255, 255, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  --ctl-shadow: 0 1px 2px rgba(0, 0, 0, 0.05), 0 6px 16px rgba(0, 0, 0, 0.05);
+}
+:root[data-theme="dark"] {
+  --ctl-fill: rgba(120, 120, 128, 0.24);
+  --ctl-fill-press: rgba(120, 120, 128, 0.34);
+  --ctl-edge: inset 0 0 0 0.5px rgba(255, 255, 255, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  --ctl-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 16px rgba(0, 0, 0, 0.2);
+}
+.icon-btn:not(.plain):not(.glass), .search, .btn.secondary, .btn.danger, .seg, .fs-seg,
+.kick-btn, .id-chip, .attach, .field input, .font-list, .day, .sys {
+  background-color: var(--ctl-fill);
+  -webkit-backdrop-filter: saturate(180%) blur(10px); backdrop-filter: saturate(180%) blur(10px);
+  box-shadow: var(--ctl-edge), var(--ctl-shadow);
+}
+.icon-btn:not(.plain):not(.glass):active:not(:disabled), .btn.secondary:active, .btn.danger:active, .kick-btn:active, .attach:active { background-color: var(--ctl-fill-press); }
+.field input { border-color: transparent; }
+.field input:focus { background-color: var(--ctl-fill); border-color: var(--accent); }
+.search:focus-within { box-shadow: var(--ctl-edge), 0 0 0 2px var(--accent-soft); }
+.seg::before, .fs-thumb { background: var(--glass-strong); box-shadow: var(--ctl-edge), 0 2px 8px rgba(0, 0, 0, 0.12); }
+/* 색이 있는 버튼도 살짝 비치는 유리 */
+.btn.primary {
+  background: rgba(184, 78, 37, 0.9);
+  -webkit-backdrop-filter: saturate(180%) blur(10px); backdrop-filter: saturate(180%) blur(10px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 0 0 0.5px rgba(255, 255, 255, 0.2), 0 6px 16px rgba(184, 78, 37, 0.22);
+}
+.btn.primary:active { background: rgba(160, 64, 28, 0.94); }
+/* 하단 탭·입력바·떠 있는 버튼은 이미 유리(.glass)라 가장자리 빛만 더해요 */
+.tabbar.glass, .composer .glass, .room-head .glass, .room-title.glass, .sel-bar .glass, .done-btn.glass, .pf .glass {
+  box-shadow: var(--ctl-edge), 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+/* 가운데 보이지 않는 원: 누르면 Auto(기기 설정 따라가기) */
+.tg-main { position: absolute; inset: 0; z-index: 2; padding: 0; border: 0; border-radius: inherit; background: transparent; -webkit-tap-highlight-color: transparent; }
+.tg-auto {
+  position: absolute; left: 50%; top: 50%; z-index: 3;
+  width: 64px; height: 64px; margin: -32px 0 0 -32px; padding: 0;
+  border: 0; border-radius: 50%; background: transparent; -webkit-tap-highlight-color: transparent;
+}
+.tg-main:focus-visible, .tg-auto:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.7); outline-offset: -4px; }
+.tg-auto-label {
+  position: absolute; left: 50%; top: 50%; z-index: 1; pointer-events: none;
+  font-size: 19px; font-weight: 800; letter-spacing: 0.02em;
+  background: linear-gradient(90deg, #FFD84A, #E3EAFF); -webkit-background-clip: text; background-clip: text; color: transparent;
+  opacity: 0; transform: translate(-50%, -50%) scale(0.6);
+  transition: opacity 0.3s ease, transform 0.45s var(--spring);
+}
+.theme-tg.auto .tg-auto-label { opacity: 1; transform: translate(-50%, -50%) scale(1); transition-delay: 0.08s; }
+/* Auto일 때는 Solar/Lunar 글자 대신 Auto만 (손잡이·빛·별은 기기 설정에 맞춰 그대로 움직여요) */
+.theme-tg.auto .tg-label, .theme-tg.dark.auto .tg-label.l-lunar { opacity: 0; transition-delay: 0s; }
+.theme-tg.auto .tg-stars > * { opacity: 0.55; }

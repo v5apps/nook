@@ -593,6 +593,11 @@
   }
 
   function render() {
+    if (S.afterBack && isRootHash(location.hash)) {
+      const t = S.afterBack;
+      S.afterBack = null;
+      if (location.hash !== t) { S.uiNav = Date.now(); location.replace(t); return; }
+    }
     if (!S.token || !S.me) {
       leaveRoom();
       S.shell = null;
@@ -648,9 +653,19 @@
   }
 
   // 앱 안에서 하는 화면 이동 (애니메이션 표시용)
+  // 목록 탭(홈·채팅·오픈채팅)은 언제나 방문 기록의 맨 아래 한 칸만 써요.
+  // 채팅방·프로필에서 목록으로 갈 때는 뒤로 간 다음 그 자리를 바꿔서, 홈에서 밀어도 이전 화면이 없게 해요.
+  const TAB_ROOT = /^#\/(friends|chats|open)?$/;
+  const isRootHash = (x) => TAB_ROOT.test(x || "#/");
   function go(hash) {
     S.uiNav = Date.now();
-    location.hash = hash;
+    if (!isRootHash(hash)) { location.hash = hash; return; }
+    if (S.afterBack) { S.afterBack = hash; return; } // 이미 뒤로 가는 중이면 목적지만 바꿔요
+    const cur = location.hash;
+    if (isRootHash(cur)) { if (cur !== hash) location.replace(hash); return; }
+    const pushedFromList = (S.view === "room" && S.canGoBack) || (pfPage && pfPage.canGoBack);
+    if (pushedFromList) { S.afterBack = hash; history.back(); }
+    else location.replace(hash);
   }
 
   function renderSide() {
@@ -775,7 +790,7 @@
       lens.style.transform = "";
       lens.style.setProperty("--i", go ? i : idx);
       hot(-1);
-      if (go && i !== idx) { tabIndexShown = i; S.uiNav = Date.now(); location.hash = "#/" + TABS[i][0]; }
+      if (go && i !== idx) { tabIndexShown = i; S.uiNav = Date.now(); location.replace("#/" + TABS[i][0]); }
     };
     nav.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
@@ -810,7 +825,14 @@
     nav.addEventListener("pointercancel", () => end(false));
     nav.addEventListener("lostpointercapture", () => end(true));
     // 손가락으로 이동한 건 위에서 처리했으니, 클릭은 키보드로 누를 때만 쓰여요
-    nav.addEventListener("click", (e) => { if (suppressClick) e.preventDefault(); });
+    nav.addEventListener("click", (e) => {
+      // 탭끼리는 방문 기록을 쌓지 않아요 (홈에서 밀어서 이전 화면으로 넘어가지 않게)
+      const a = e.target.closest && e.target.closest("a.tab");
+      e.preventDefault();
+      if (suppressClick || !a) return;
+      const href = a.getAttribute("href");
+      if (location.hash !== href) { S.uiNav = Date.now(); location.replace(href); }
+    });
     return nav;
   }
 
@@ -857,7 +879,7 @@
         if (mode === "signup") body.name = nameIn.value;
         const r = await api(mode === "signup" ? "/api/signup" : "/api/login", { method: "POST", body });
         saveSession(r.token, r.user);
-        location.hash = mode === "signup" ? "#/friends" : "#/chats";
+        location.replace(mode === "signup" ? "#/friends" : "#/chats");
         render();
         loadFriends();
         syncPush();
@@ -1037,6 +1059,35 @@
         h("div", { class: "top-actions" }, h("button", { class: "icon-btn", type: "button", "aria-label": "아이디로 친구 추가", onclick: addFriendSheet }, icon("addFriend", 21)))),
       list,
     ];
+  }
+
+  // 앱 안에서 띄우는 확인 창 (브라우저 기본 확인 창 대신)
+  function askConfirm({ title, message, ok = "확인", cancel = "취소", danger = true }) {
+    return new Promise((resolve) => {
+      const prev = document.activeElement;
+      let done = false;
+      const finish = (v) => {
+        if (done) return;
+        done = true;
+        document.removeEventListener("keydown", onKey);
+        back.classList.add("closing");
+        setTimeout(() => back.remove(), reduceMotion.matches ? 0 : 220);
+        if (prev && prev.focus) try { prev.focus({ preventScroll: true }); } catch {}
+        resolve(v);
+      };
+      const onKey = (e) => { if (e.key === "Escape") { e.stopPropagation(); finish(false); } };
+      const okBtn = h("button", { class: "btn " + (danger ? "danger-fill" : "primary"), type: "button", onclick: () => finish(true) }, ok);
+      const box = h("div", { class: "alert glass", role: "alertdialog", "aria-modal": "true", "aria-labelledby": "alert-t", "aria-describedby": message ? "alert-m" : null },
+        h("h2", { id: "alert-t" }, title),
+        message ? h("p", { id: "alert-m" }, message) : null,
+        h("div", { class: "alert-actions" },
+          h("button", { class: "btn secondary", type: "button", onclick: () => finish(false) }, cancel),
+          okBtn));
+      const back = h("div", { class: "alert-back", onclick: (e) => { if (e.target === back) finish(false); } }, box);
+      document.body.append(back);
+      document.addEventListener("keydown", onKey, true);
+      setTimeout(() => okBtn.focus({ preventScroll: true }), 40);
+    });
   }
 
   function openSheet(...content) {
@@ -1377,6 +1428,15 @@
 
   // ---------- 내 프로필 화면 (친구 탭에서 내 프로필을 누르면 열려요) ----------
   let pfPage = null;
+  // 목록 탭에서는 화면 가장자리 밀기(기기의 이전/다음 페이지 제스처)를 막아요
+  document.addEventListener("touchstart", (e) => {
+    if (!S.token || wideMQ.matches || e.touches.length !== 1) return;
+    if (!(S.view === "friends" || S.view === "chats" || S.view === "open")) return;
+    if (document.querySelector(".backdrop, .drawer-back, .alert-back, .crop, .viewer, .mm")) return;
+    const x = e.touches[0].clientX;
+    if (x < 18 || x > window.innerWidth - 18) e.preventDefault();
+  }, { passive: false });
+
   function openUserProfile(id) {
     go(id === S.me.id ? "#/me" : "#/u/" + encodeURIComponent(id));
   }
@@ -1617,6 +1677,7 @@
     draw();
     return {
       el,
+      canGoBack,
       dispose() { document.removeEventListener("keydown", onKey); clearPending(); },
     };
   }
@@ -1703,6 +1764,7 @@
     const timer = setInterval(() => { if (pfPage && pfPage.el === el) draw(); }, 30000);
     return {
       el,
+      canGoBack,
       refresh: draw,
       dispose() { document.removeEventListener("keydown", onKey); clearInterval(timer); },
     };
@@ -1909,30 +1971,56 @@
     const rays = [0, 45, 90, 135, 180, 225, 270, 315].map((a) => `<line x1="20" y1="5.5" x2="20" y2="9" transform="rotate(${a} 20 20)"/>`).join("");
     svg.innerHTML = `<defs><mask id="${id}"><rect width="40" height="40" fill="#fff"/><circle class="tg-bite" cx="26" cy="14" r="9" fill="#000"/></mask></defs>` +
       `<g class="tg-rays">${rays}</g><circle class="tg-core" cx="20" cy="20" r="8" mask="url(#${id})"/>`;
-    const btn = h("button", { class: "theme-tg" + (isDark() ? " dark" : ""), type: "button", role: "switch", "aria-checked": String(isDark()), "aria-label": "다크 모드" },
+    const main = h("button", { class: "tg-main", type: "button", role: "switch", "aria-label": "다크 모드" });
+    const auto = h("button", { class: "tg-auto", type: "button", "aria-label": "자동 (기기 설정 따라가기)" });
+    const box = h("div", { class: "theme-tg" },
       h("span", { class: "tg-glow sun", "aria-hidden": "true" }),
       h("span", { class: "tg-glow moon", "aria-hidden": "true" }),
       h("span", { class: "tg-stars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("b", null, "✦")),
       h("span", { class: "tg-label l-solar", "aria-hidden": "true" }, "Solar"),
       h("span", { class: "tg-label l-lunar", "aria-hidden": "true" }, "Lunar"),
-      h("span", { class: "tg-pos", "aria-hidden": "true" }, h("span", { class: "tg-knob" }), svg));
-    btn.addEventListener("click", () => {
-      const dark = !btn.classList.contains("dark");
-      btn.classList.toggle("dark", dark);
-      btn.setAttribute("aria-checked", String(dark));
-      const knob = btn.querySelector(".tg-knob");
-      knob.classList.remove("moving");
-      void knob.offsetWidth;
-      knob.classList.add("moving");
+      h("span", { class: "tg-auto-label", "aria-hidden": "true" }, "Auto"),
+      h("span", { class: "tg-pos", "aria-hidden": "true" }, h("span", { class: "tg-knob" }), svg),
+      main, auto);
+    const knob = box.querySelector(".tg-knob");
+
+    // 화면에 맞추기: 손잡이 위치(해/달)와 Auto 표시. 손잡이가 실제로 움직일 때만 늘어나는 애니메이션
+    function show(animate) {
+      const dark = isDark(), isAuto = getPrefs().theme === "system";
+      const moved = box.classList.contains("dark") !== dark;
+      box.classList.toggle("dark", dark);
+      box.classList.toggle("auto", isAuto);
+      main.setAttribute("aria-checked", String(dark));
+      auto.setAttribute("aria-pressed", String(isAuto));
+      if (animate && moved) {
+        knob.classList.remove("moving");
+        void knob.offsetWidth;
+        knob.classList.add("moving");
+      }
+    }
+    function choose(theme) {
+      if (getPrefs().theme === theme) return;
+      const before = isDark();
       if (navigator.vibrate) try { navigator.vibrate(8); } catch {}
-      // 색이 한꺼번에 부드럽게 바뀌도록
-      const root = document.documentElement;
-      root.classList.add("theme-fade");
-      clearTimeout(themeToggle.t);
-      themeToggle.t = setTimeout(() => root.classList.remove("theme-fade"), 600);
-      setTimeout(() => setPref("theme", dark ? "dark" : "light"), 120);
-    });
-    return btn;
+      LS.set("prefs", { ...getPrefs(), theme });
+      const after = isDark();
+      // 손잡이·글자 먼저 움직이고, 앱 색은 그다음 부드럽게
+      show(true);
+      if (before !== after) {
+        const root = document.documentElement;
+        root.classList.add("theme-fade");
+        clearTimeout(themeToggle.t);
+        themeToggle.t = setTimeout(() => root.classList.remove("theme-fade"), 600);
+        setTimeout(applyPrefs, 120);
+      } else applyPrefs();
+    }
+    main.addEventListener("click", () => choose(isDark() ? "light" : "dark"));
+    auto.addEventListener("click", (e) => { e.stopPropagation(); choose("system"); });
+    // 자동일 때 기기 설정이 바뀌면 손잡이도 따라가요
+    const onSys = () => { if (!box.isConnected) { darkMQ.removeEventListener && darkMQ.removeEventListener("change", onSys); return; } show(true); };
+    if (darkMQ.addEventListener) darkMQ.addEventListener("change", onSys);
+    show(false);
+    return box;
   }
 
   function basicPanel(fill) {
@@ -1974,7 +2062,7 @@
         h("div", { class: "kv" }, h("span", null, "아이디"), h("span", null, "@" + me.id)),
         h("div", { class: "kv" }, h("span", null, "가입한 날"), h("span", null, created))),
       pushCard(fill),
-      h("button", { class: "btn danger", type: "button", onclick: () => { if (confirm("로그아웃할까요?")) { closeDrawer(); logout(); } } }, icon("leave", 18), "로그아웃"),
+      h("button", { class: "btn danger", type: "button", onclick: async () => { if (await askConfirm({ title: "로그아웃할까요?", message: "다시 들어오려면 아이디와 비밀번호가 필요해요.", ok: "로그아웃" })) { closeDrawer(); logout(); } } }, icon("leave", 18), "로그아웃"),
     ];
   }
 
@@ -2113,7 +2201,7 @@
       const u = userOf(id) || { id, name: R.names[id] };
       const kick = amOwner && id !== S.me.id ? h("button", { class: "kick-btn", type: "button", onclick: async (e) => {
         e.stopPropagation();
-        if (!confirm(`${u.name || id}님을 내보낼까요? 이 사람은 다시 들어올 수 없어요.`)) return;
+        if (!(await askConfirm({ title: `${u.name || id}님을 내보낼까요?`, message: "내보낸 사람은 이 방에 다시 들어올 수 없어요.", ok: "내보내기" }))) return;
         try {
           await api("/api/open/kick", { method: "POST", body: { roomId: R.id, id } });
           toast(`${u.name || id}님을 내보냈어요`);
@@ -2139,8 +2227,8 @@
       ids.map(memberRow),
       h("div", { class: "sheet-actions", style: "margin-top:12px" },
         h("button", { class: "btn danger", type: "button", onclick: async () => {
-          const msg = amOwner && ids.length > 1 ? `'${R.title}' 방에서 나갈까요? 방장은 다른 사람에게 넘어가요.` : `'${R.title}' 방에서 나갈까요?`;
-          if (!confirm(msg)) return;
+          const msg = amOwner && ids.length > 1 ? "방장은 가장 먼저 들어온 사람에게 넘어가요." : "대화 내용이 목록에서 사라져요.";
+          if (!(await askConfirm({ title: `'${R.title}' 방에서 나갈까요?`, message: msg, ok: "나가기" }))) return;
           try {
             await api("/api/open/leave", { method: "POST", body: { roomId: R.id } });
             S.chats.delete(R.id); saveChats(); S.openCache.clear();
@@ -2734,7 +2822,7 @@
       }),
       h("div", { class: "sheet-actions", style: "margin-top:12px" },
         h("button", { class: "btn danger", type: "button", onclick: async () => {
-          if (!confirm(`'${R.title}' 그룹에서 나갈까요? 대화 내용이 목록에서 사라져요.`)) return;
+          if (!(await askConfirm({ title: `'${R.title}' 그룹에서 나갈까요?`, message: "대화 내용이 목록에서 사라져요.", ok: "나가기" }))) return;
           try {
             await api("/api/groups/leave", { method: "POST", body: { roomId: R.id } });
             S.chats.delete(R.id);
