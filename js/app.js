@@ -1443,7 +1443,8 @@
       h("div", { class: "typing", "aria-label": "입력 중" }, h("span"), h("span"), h("span")), R.typingWho);
     R.connBar = h("div", { class: "conn-bar", style: "display:none" }, "연결하는 중…");
     R.input = h("textarea", { rows: "1", "aria-label": "메시지 입력", placeholder: "메시지 입력", enterkeyhint: "send" });
-    R.sendBtn = h("button", { class: "icon-btn send", type: "button", "aria-label": "보내기", disabled: true }, icon("send", 20, 2.4));
+    // 보내기 버튼은 입력창 안 오른쪽에: 글자를 쓰면 톡 나타나고, 비우면 사라져요 (아이메시지처럼)
+    R.sendBtn = h("button", { class: "send", type: "button", "aria-label": "보내기", disabled: true }, icon("send", 18, 2.8));
 
     R.input.addEventListener("input", () => {
       autoGrow(R.input);
@@ -1486,8 +1487,8 @@
     // 입력줄 배경 없이 세 요소(+, 입력창, 보내기)가 각각 유리 알약으로 떠 있어요
     const composer = h("div", { class: "composer" },
       h("button", { class: "icon-btn attach-btn glass", type: "button", "aria-label": "사진·파일 보내기", onclick: attachSheet }, icon("plus", 22)),
-      h("label", { class: "input-wrap glass" }, R.input),
-      R.sendBtn, R.photoInput, R.fileInput);
+      h("label", { class: "input-wrap glass" }, R.input, R.sendBtn),
+      R.photoInput, R.fileInput);
     R.el = h("div", { class: "room" + (S.shell.main.querySelector(".room") ? " swap" : "") }, R.list, fade, head, R.connBar, composer);
     S.shell.main.replaceChildren(R.el);
     if ("ResizeObserver" in window) {

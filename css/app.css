@@ -442,10 +442,9 @@ img { max-width: 100%; }
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
 }
 .composer .attach-btn { color: var(--text); }
-.composer .send { border-color: transparent; }
 .input-wrap {
-  flex: 1; min-width: 0; display: flex; align-items: center;
-  min-height: var(--ctl); padding: 0 18px;
+  flex: 1; min-width: 0; display: flex; align-items: flex-end;
+  min-height: var(--ctl); padding: 0 6px 0 18px;
   border: 1px solid var(--glass-line); border-radius: calc(var(--ctl) / 2);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
   transition: border-color 0.2s, box-shadow 0.2s;
@@ -456,8 +455,17 @@ img { max-width: 100%; }
   font-size: 16px; line-height: 22px; padding: 12px 0; max-height: 120px; color: var(--text);
 }
 .input-wrap textarea::placeholder { color: var(--sub); }
-.send { background: var(--accent); color: var(--on-accent); }
-.send:disabled { opacity: 0.35; transform: scale(0.86); }
+/* 입력창 안의 동그란 보내기 버튼: 한 줄일 땐 가운데, 여러 줄이면 오른쪽 아래에 붙어 있어요 */
+.send {
+  flex: none; width: 34px; height: 34px; margin: 0 0 6px 8px;
+  border: 0; border-radius: 50%; padding: 0;
+  background: var(--accent); color: var(--on-accent);
+  display: inline-flex; align-items: center; justify-content: center;
+  box-shadow: 0 2px 8px rgba(184, 78, 37, 0.35);
+  transition: transform 0.3s var(--spring), opacity 0.15s, width 0.25s var(--ease), margin 0.25s var(--ease);
+}
+.send:active:not(:disabled) { transform: scale(0.88); }
+.send:disabled { opacity: 0; transform: scale(0.3); width: 0; margin-left: 0; pointer-events: none; box-shadow: none; }
 .send.fly .icon { animation: fly 0.42s var(--ease); }
 
 /* ---------- 로그인 (유리 카드) ---------- */
