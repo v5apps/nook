@@ -1359,7 +1359,7 @@
 
   function syncProfilePage(key, byApp, animate) {
     const show = !!key;
-    if (pfPage && pfPage.key !== key) {
+    if (show && pfPage && pfPage.key !== key) {
       const old = pfPage; pfPage = null; old.dispose(); old.el.remove();
     }
     if (show && !pfPage) {
@@ -1377,6 +1377,67 @@
           .finished.catch(() => {}).then(() => p.el.remove());
       } else p.el.remove();
     }
+  }
+
+  // ---------- 프로필 화면 꾸미기: 스켈레톤, 배경 밝기에 맞춘 색, 흐림 시작 위치 ----------
+  const toneCache = new Map();
+  function measureTone(img) {
+    try {
+      const c = document.createElement("canvas");
+      c.width = 24; c.height = 48;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      // 화면처럼 가운데를 기준으로 꽉 채워 그려요
+      const r = Math.max(24 / img.naturalWidth, 48 / img.naturalHeight);
+      const w = img.naturalWidth * r, hh = img.naturalHeight * r;
+      g.drawImage(img, (24 - w) / 2, (48 - hh) / 2, w, hh);
+      const d = g.getImageData(0, 0, 24, 48).data;
+      const lum = (y0, y1) => {
+        let t = 0, n = 0;
+        for (let y = y0; y < y1; y++) for (let x = 0; x < 24; x++) {
+          const i = (y * 24 + x) * 4;
+          t += (0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2]) / 255; n++;
+        }
+        return t / n;
+      };
+      return { top: lum(0, 10) > 0.55 ? "light" : "dark", bottom: lum(28, 48) > 0.62 ? "light" : "dark" };
+    } catch { return null; }
+  }
+  function applyTone(el, t) {
+    el.classList.toggle("top-dark", !!t && t.top === "dark");
+    el.classList.toggle("bottom-light", !!t && t.bottom === "light");
+  }
+  function placeBlur(el) {
+    const av = el.querySelector(".pf-av");
+    if (!av) return;
+    const y = av.getBoundingClientRect().top - el.getBoundingClientRect().top;
+    if (y > 0) el.style.setProperty("--bs", Math.round(y) + "px");
+  }
+  window.addEventListener("resize", () => { if (pfPage) placeBlur(pfPage.el); });
+  function pfDecorate(el, src, ready) {
+    requestAnimationFrame(() => placeBlur(el));
+    clearTimeout(el._skelT);
+    if (!ready) { el.classList.add("loading"); return; }
+    if (!src) { applyTone(el, null); el.classList.remove("loading"); return; }
+    const img = el.querySelector(".pf-bg img");
+    const known = toneCache.get(src);
+    if (known) applyTone(el, known);
+    if (!img || (known && img.complete && img.naturalWidth)) { el.classList.remove("loading"); return; }
+    if (!known) el.classList.add("loading");
+    const done = () => {
+      if (!el.isConnected) return;
+      let t = toneCache.get(src);
+      if (!t && img.naturalWidth) { t = measureTone(img); if (t) toneCache.set(src, t); }
+      applyTone(el, t);
+      el.classList.remove("loading");
+    };
+    (img.decode ? img.decode() : Promise.resolve()).then(done, done);
+    el._skelT = setTimeout(() => el.classList.remove("loading"), 8000);
+  }
+  function pfImg(src) {
+    const img = h("img", { alt: "", draggable: "false", decoding: "async" });
+    if (!/^blob:/.test(src)) img.crossOrigin = "anonymous"; // 밝기 계산용
+    img.src = src;
+    return img;
   }
 
   // 배경 사진은 긴 쪽 1600px로 줄여서 올려요
@@ -1465,7 +1526,7 @@
       const hasAv = !!avUser.avatar, hasCover = !!coverSrc;
 
       const bg = h("div", { class: "pf-bg" + (hasCover ? "" : " plain"), "aria-hidden": "true" },
-        hasCover ? h("img", { src: coverSrc, alt: "", draggable: "false", decoding: "async" }) : null,
+        hasCover ? pfImg(coverSrc) : null,
         // 아래로 갈수록 점점 더 흐려지게 세 겹으로 겹쳐요
         h("div", { class: "pf-blur b1" }), h("div", { class: "pf-blur b2" }), h("div", { class: "pf-blur b3" }),
         h("div", { class: "pf-shade" }));
@@ -1514,6 +1575,7 @@
 
       el.classList.toggle("editing", ed);
       el.replaceChildren(bg, h("div", { class: "pf-content" }, top, h("div", { class: "pf-mid" }, coverBtn), info, empty), pickAv, pickCover);
+      pfDecorate(el, coverSrc, true);
       if (ed) setTimeout(() => { if (st.editing && document.activeElement === document.body) nameIn.focus({ preventScroll: true }); }, 60);
     }
 
@@ -1571,7 +1633,7 @@
       const { u, f, on, seen } = info();
       const hasCover = !!u.cover;
       const bg = h("div", { class: "pf-bg" + (hasCover ? "" : " plain"), "aria-hidden": "true" },
-        hasCover ? h("img", { src: u.cover, alt: "", draggable: "false", decoding: "async" }) : null,
+        hasCover ? pfImg(u.cover) : null,
         h("div", { class: "pf-blur b1" }), h("div", { class: "pf-blur b2" }), h("div", { class: "pf-blur b3" }),
         h("div", { class: "pf-shade" }));
       const top = h("div", { class: "pf-top" },
@@ -1613,13 +1675,17 @@
           h("span", { class: "pf-id" }, "@" + id),
           presence,
           h("div", { class: "pf-actions" }, chatBtn, h("span", { class: "pf-vr", "aria-hidden": "true" }), second))));
+      pfDecorate(el, u.cover || "", fetched);
     }
+    let fetched = false;
 
     draw();
     // 배경 사진·상태 메시지는 항상 새로 받아와요
     api("/api/users?ids=" + encodeURIComponent(id)).then(({ users }) => {
-      if (users && users[0]) { rememberUsers(users); if (pfPage && pfPage.el === el) draw(); }
-    }).catch(() => {});
+      fetched = true;
+      if (users && users[0]) rememberUsers(users);
+      if (pfPage && pfPage.el === el) draw();
+    }).catch(() => { fetched = true; if (pfPage && pfPage.el === el) draw(); });
     const timer = setInterval(() => { if (pfPage && pfPage.el === el) draw(); }, 30000);
     return {
       el,
@@ -1737,9 +1803,13 @@
     fontsLoaded.add(family);
     document.head.append(h("link", { rel: "stylesheet", href: `https://fonts.googleapis.com/css2?family=${encodeURIComponent(family).replace(/%20/g, "+")}&display=swap` }));
   }
-  function getPrefs() { return { fs: 16, font: "system", ...(LS.get("prefs", {}) || {}) }; }
+  function getPrefs() { return { fs: 16, font: "system", theme: "system", ...(LS.get("prefs", {}) || {}) }; }
+  const darkMQ = window.matchMedia("(prefers-color-scheme: dark)");
+  const isDark = () => { const t = getPrefs().theme; return t === "dark" || (t !== "light" && darkMQ.matches); };
+  if (darkMQ.addEventListener) darkMQ.addEventListener("change", () => applyPrefs());
   function applyPrefs() {
     const pr = getPrefs();
+    document.documentElement.dataset.theme = isDark() ? "dark" : "light";
     const f = FONTS.find((x) => x[0] === pr.font) || FONTS[0];
     const root = document.documentElement.style;
     root.setProperty("--chat-fs", pr.fs + "px");
@@ -1804,6 +1874,44 @@
     requestAnimationFrame(() => back.classList.add("show"));
   }
 
+  // 화면 모드 스위치 (Solar ↔ Lunar): 손잡이가 늘어나며 미끄러지고, 해가 달로 바뀌어요
+  let tgSeq = 0;
+  function themeToggle() {
+    const id = "tgm" + ++tgSeq;
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 40 40");
+    svg.setAttribute("class", "tg-ic");
+    svg.setAttribute("aria-hidden", "true");
+    const rays = [0, 45, 90, 135, 180, 225, 270, 315].map((a) => `<line x1="20" y1="5.5" x2="20" y2="9" transform="rotate(${a} 20 20)"/>`).join("");
+    svg.innerHTML = `<defs><mask id="${id}"><rect width="40" height="40" fill="#fff"/><circle class="tg-bite" cx="26" cy="14" r="9" fill="#000"/></mask></defs>` +
+      `<g class="tg-rays">${rays}</g><circle class="tg-core" cx="20" cy="20" r="8" mask="url(#${id})"/>`;
+    const btn = h("button", { class: "theme-tg" + (isDark() ? " dark" : ""), type: "button", role: "switch", "aria-checked": String(isDark()), "aria-label": "다크 모드" },
+      h("span", { class: "tg-glow sun", "aria-hidden": "true" }),
+      h("span", { class: "tg-glow moon", "aria-hidden": "true" }),
+      h("span", { class: "tg-stars", "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("b", null, "✦")),
+      h("span", { class: "tg-label l-solar", "aria-hidden": "true" }, "Solar"),
+      h("span", { class: "tg-label l-lunar", "aria-hidden": "true" }, "Lunar"),
+      h("span", { class: "tg-pos", "aria-hidden": "true" }, h("span", { class: "tg-knob" }), svg));
+    btn.addEventListener("click", () => {
+      const dark = !btn.classList.contains("dark");
+      btn.classList.toggle("dark", dark);
+      btn.setAttribute("aria-checked", String(dark));
+      const knob = btn.querySelector(".tg-knob");
+      knob.classList.remove("moving");
+      void knob.offsetWidth;
+      knob.classList.add("moving");
+      if (navigator.vibrate) try { navigator.vibrate(8); } catch {}
+      // 색이 한꺼번에 부드럽게 바뀌도록
+      const root = document.documentElement;
+      root.classList.add("theme-fade");
+      clearTimeout(themeToggle.t);
+      themeToggle.t = setTimeout(() => root.classList.remove("theme-fade"), 600);
+      setTimeout(() => setPref("theme", dark ? "dark" : "light"), 120);
+    });
+    return btn;
+  }
+
   function basicPanel(fill) {
     const pr = getPrefs();
     const idx = Math.max(0, FONT_SIZES.findIndex((x) => x[1] === pr.fs));
@@ -1823,6 +1931,7 @@
           h("span", null, label), h("span", { class: "font-check" }, icon("check", 16, 2.6)));
       }));
     return [
+      h("h3", { class: "drawer-sub" }, "화면 모드"), themeToggle(),
       h("h3", { class: "drawer-sub" }, "미리 보기"), preview,
       h("h3", { class: "drawer-sub" }, "채팅 글자 크기"), seg,
       h("h3", { class: "drawer-sub" }, "글꼴"), fonts,

@@ -7,12 +7,21 @@
   <meta name="description" content="우리끼리의 아늑한 메신저, Nook">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="Nook">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="icon" href="icons/favicon-32.png" sizes="32x32" type="image/png">
   <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
   <link rel="stylesheet" href="css/app.css">
+  <script>
+    // 화면 모드를 그리기 전에 먼저 정해요 (깜빡임 방지)
+    try {
+      var p = JSON.parse(localStorage.getItem("nook.prefs") || "{}");
+      var d = p.theme === "dark" || (p.theme !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = d ? "dark" : "light";
+    } catch (e) { document.documentElement.dataset.theme = "light"; }
+  </script>
   <script src="js/config.js"></script>
   <script src="js/app.js" defer></script>
 </head>
