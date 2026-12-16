@@ -35,6 +35,11 @@
     return 14;                                  // PC 창 모서리
   }
   document.documentElement.style.setProperty("--r-device", deviceRadius() + "px");
+  // 아이폰 홈 화면 앱: 상단 표시줄 아래까지 유리 머리말이 깔려요
+  if ((/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1)) &&
+      (window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true)) {
+    document.documentElement.classList.add("ios-pwa");
+  }
   const LS = {
     get(k, d = null) { try { const v = localStorage.getItem("nook." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("nook." + k, JSON.stringify(v)); } catch {} },
@@ -81,6 +86,8 @@
     camera: '<path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/>',
     leave: '<path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3"/><path d="M10 16l-4-4 4-4M6 12h10"/>',
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+    swipe: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/>',
+    chev: '<path d="M9 6l6 6-6 6"/>',
     retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
   };
   function icon(name, size = 22, stroke = 2) {
@@ -675,6 +682,7 @@
       const i = drag.i;
       drag = null;
       nav.classList.remove("pressing");
+      lens.style.transition = "";
       lens.classList.add("slide");
       lens.style.transform = "";
       lens.style.setProperty("--i", go ? i : idx);
@@ -689,10 +697,15 @@
       try { nav.setPointerCapture(e.pointerId); } catch {}
       nav.classList.add("pressing");
       lens.classList.remove("slide");
+      lens.style.transition = "transform 0.12s cubic-bezier(0.2, 0.8, 0.2, 1)"; // 누른 곳으로 빠르게 한 번
       hot(idx);
       moveTo(e.clientX);
     });
-    nav.addEventListener("pointermove", (e) => { if (drag) moveTo(e.clientX); });
+    nav.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      lens.style.transition = "none"; // 끄는 동안은 손가락에 바로 붙어서
+      moveTo(e.clientX);
+    });
     nav.addEventListener("pointerup", () => { suppressClick = true; setTimeout(() => (suppressClick = false), 350); end(true); });
     nav.addEventListener("pointercancel", () => end(false));
     nav.addEventListener("lostpointercapture", () => end(true));
@@ -801,7 +814,7 @@
     return [
       h("header", { class: "top glass" },
         h("h1", null, "채팅"),
-        h("div", { class: "top-actions" }, h("button", { class: "icon-btn", type: "button", "aria-label": "새 채팅", onclick: newChatSheet }, icon("compose", 20)))),
+        h("div", { class: "top-actions" }, h("button", { class: "icon-btn", type: "button", "aria-label": "새 채팅", onclick: newChatSheet }, icon("plus", 22, 2.2)))),
       pushBanner(),
       h("label", { class: "search" }, icon("search", 18), search),
       listEl,
@@ -959,7 +972,7 @@
   async function answerRequest(user, accept) {
     await api(accept ? "/api/friends/accept" : "/api/friends/decline", { method: "POST", body: { id: user.id } });
     S.requestsIn = S.requestsIn.filter((u) => u.id !== user.id);
-    toast(accept ? `${user.name}님과 친구가 됐어요` : "요청을 거절했어요");
+    if (!requestSheetOpen) toast(accept ? `${user.name}님과 친구가 됐어요` : "요청을 거절했어요");
     await loadFriends();
   }
 
@@ -981,18 +994,122 @@
     requestSheet(next);
   }
 
+  // 밀어서 확인하기: 오른쪽으로 밀면 수락, 왼쪽으로 밀면 거절. 끝까지 밀고 놓으면 결과 알약으로 줄어들어요.
+  function swipeConfirm({ acceptText, declineText, acceptDone, declineDone, onAnswer }) {
+    const knob = h("button", { class: "swipe-knob", type: "button", "aria-label": "오른쪽으로 밀면 수락, 왼쪽으로 밀면 거절 (화살표 키로도 돼요)" },
+      h("span", { class: "knob-ring", "aria-hidden": "true" }), icon("swipe", 22, 2.2));
+    const fillR = h("span", { class: "swipe-fill right", "aria-hidden": "true" });
+    const fillL = h("span", { class: "swipe-fill left", "aria-hidden": "true" });
+    const msgR = h("span", { class: "swipe-msg right", "aria-hidden": "true" }, "놓으면 " + acceptText);
+    const msgL = h("span", { class: "swipe-msg left", "aria-hidden": "true" }, "놓으면 " + declineText);
+    const labL = h("span", { class: "swipe-label left", "aria-hidden": "true" }, "‹ " + declineText);
+    const labR = h("span", { class: "swipe-label right", "aria-hidden": "true" }, acceptText + " ›");
+    const done = h("span", { class: "swipe-done", "aria-live": "polite" });
+    const el = h("div", { class: "swipe glass", role: "group", "aria-label": `밀어서 ${acceptText} 또는 ${declineText}` },
+      fillL, fillR,
+      h("span", { class: "swipe-target left", "aria-hidden": "true" }, icon("close", 16, 2.4)),
+      h("span", { class: "swipe-target right", "aria-hidden": "true" }, icon("check", 18, 2.6)),
+      labL, labR, msgL, msgR, knob, done);
+    let drag = null, finished = false, armed = 0;
+
+    const geom = () => {
+      const w = el.clientWidth, k = knob.offsetWidth, pad = 6;
+      return { w, k, max: w / 2 - pad - k / 2 };
+    };
+    const paint = (dx) => {
+      const { max, k } = geom();
+      const p = Math.max(-1, Math.min(1, dx / max));
+      knob.style.transform = `translateX(${dx}px)`;
+      const reach = Math.abs(dx) + k; // 손잡이 둘레에서 알약처럼 늘어나요
+      fillR.style.width = dx > 0 ? reach + "px" : "0px";
+      fillL.style.width = dx < 0 ? reach + "px" : "0px";
+      labR.style.opacity = String(p > 0 ? Math.max(0, 1 - p * 2.2) : 1 - Math.max(0, -p) * 0.6);
+      labL.style.opacity = String(p < 0 ? Math.max(0, 1 + p * 2.2) : 1 - Math.max(0, p) * 0.6);
+      const next = p >= 0.82 ? 1 : p <= -0.82 ? -1 : 0;
+      if (next !== armed) {
+        armed = next;
+        el.classList.toggle("armed-right", armed === 1);
+        el.classList.toggle("armed-left", armed === -1);
+        if (armed && navigator.vibrate) try { navigator.vibrate(10); } catch {}
+      }
+      el.style.setProperty("--p", String(Math.abs(p)));
+    };
+    const reset = () => {
+      el.classList.add("springing");
+      paint(0);
+      setTimeout(() => el.classList.remove("springing"), 450);
+    };
+    const finish = async (accept) => {
+      if (finished) return;
+      finished = true;
+      const { max } = geom();
+      el.classList.add("springing", accept ? "go-right" : "go-left");
+      paint(accept ? max : -max);
+      // 결과 알약으로 줄어들기
+      setTimeout(() => {
+        const w = el.offsetWidth;
+        el.style.width = w + "px";
+        done.replaceChildren(icon(accept ? "check" : "close", 20, 2.6), h("span", null, accept ? acceptDone : declineDone));
+        el.classList.add("done", accept ? "done-accept" : "done-decline");
+        void el.offsetWidth;
+        el.style.width = Math.min(w, 230) + "px";
+      }, 260);
+      try {
+        await onAnswer(accept);
+      } catch (e) {
+        toast(e.message);
+        finished = false;
+        armed = 0;
+        el.className = "swipe glass";
+        el.style.width = "";
+        done.replaceChildren();
+        reset();
+      }
+    };
+
+    knob.addEventListener("pointerdown", (e) => {
+      if (finished || e.button !== 0) return;
+      drag = { x: e.clientX };
+      try { knob.setPointerCapture(e.pointerId); } catch {}
+      el.classList.remove("springing");
+      el.classList.add("dragging");
+    });
+    knob.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      const { max } = geom();
+      let dx = e.clientX - drag.x;
+      // 끝에서는 살짝 버티는 느낌
+      if (Math.abs(dx) > max) dx = Math.sign(dx) * (max + (Math.abs(dx) - max) * 0.15);
+      paint(Math.max(-max - 8, Math.min(max + 8, dx)));
+    });
+    const up = () => {
+      if (!drag) return;
+      drag = null;
+      el.classList.remove("dragging");
+      if (armed === 1) finish(true);
+      else if (armed === -1) finish(false);
+      else reset();
+    };
+    knob.addEventListener("pointerup", up);
+    knob.addEventListener("pointercancel", () => { drag = null; el.classList.remove("dragging"); reset(); });
+    knob.addEventListener("keydown", (e) => {
+      if (e.key === "ArrowRight") { e.preventDefault(); finish(true); }
+      if (e.key === "ArrowLeft") { e.preventDefault(); finish(false); }
+    });
+    return el;
+  }
+
   function requestSheet(u) {
     requestSheetOpen = true;
     let close;
-    const busy = (on) => { yes.disabled = on; no.disabled = on; };
-    const yes = h("button", { class: "btn primary", type: "button", onclick: async () => {
-      busy(true);
-      try { await answerRequest(u, true); close(); } catch (e) { toast(e.message); busy(false); }
-    } }, icon("check", 18, 2.4), "수락");
-    const no = h("button", { class: "btn secondary", type: "button", onclick: async () => {
-      busy(true);
-      try { await answerRequest(u, false); close(); } catch (e) { toast(e.message); busy(false); }
-    } }, "거절");
+    const slider = swipeConfirm({
+      acceptText: "수락", declineText: "거절",
+      acceptDone: "친구가 됐어요", declineDone: "거절했어요",
+      onAnswer: async (accept) => {
+        await answerRequest(u, accept);
+        setTimeout(() => close(), 1100);
+      },
+    });
     close = openSheet(
       h("div", { class: "profile" },
         h("span", { class: "req-chip" }, "친구 요청"),
@@ -1000,13 +1117,11 @@
         h("div", { class: "name" }, u.name),
         h("div", { class: "status" }, `${u.name}님이 친구 요청을 보냈어요`),
         h("span", { class: "id-chip" }, "@" + u.id)),
-      h("div", { class: "req-actions" }, no, yes),
+      h("div", { class: "swipe-wrap" }, slider),
       h("button", { class: "later", type: "button", onclick: () => close() }, "나중에"));
-    const origClose = close;
-    close = () => { origClose(); };
     // 창이 닫히면 다음 요청을 보여줘요
     const watcher = new MutationObserver(() => {
-      if (!document.body.contains(yes)) {
+      if (!document.body.contains(slider)) {
         watcher.disconnect();
         requestSheetOpen = false;
         setTimeout(showNewRequests, 250);
@@ -1325,7 +1440,7 @@
     // 화면
     R.nameEl = h("span", { class: "name" }, R.title || "대화");
     R.stateEl = h("span", { class: "state" });
-    R.avatarSlot = h("span", null, R.kind === "group" ? groupAvatar(38) : avatar(userOf(R.peerId) || { id: R.peerId || rid, name: R.title || "?" }, 38));
+    R.avatarSlot = h("span", { class: "who-av" }, R.kind === "group" ? groupAvatar(56) : avatar(userOf(R.peerId) || { id: R.peerId || rid, name: R.title || "?" }, 56));
     R.inner = h("div", { class: "msgs-inner" });
     R.list = h("div", { class: "msgs", role: "log", "aria-label": "메시지" }, R.inner);
     R.typingWho = h("span", { class: "typing-who" });
@@ -1355,11 +1470,15 @@
     }, { passive: true });
 
     // 머리말과 입력창은 반투명 유리처럼 메시지 위에 떠 있어요
-    const head = h("header", { class: "room-head glass" },
-      h("a", { class: "icon-btn plain back", href: "#/" + (S.sideView || "chats"), "aria-label": "뒤로" }, icon("back", 24, 2.2)),
+    // 상단 줄 없이: 왼쪽 위 떠 있는 뒤로 버튼 + 가운데 프로필 사진과 유리 이름표 (아이메시지처럼)
+    const head = h("header", { class: "room-head" },
+      h("a", { class: "icon-btn back glass", href: "#/" + (S.sideView || "chats"), "aria-label": "뒤로" }, icon("back", 22, 2.4)),
       h("button", { class: "room-who", type: "button", "aria-label": "대화 정보", onclick: roomInfoSheet },
         R.avatarSlot,
-        h("span", { class: "room-title" }, R.nameEl, R.stateEl)));
+        h("span", { class: "room-title glass" },
+          h("span", { class: "name-line" }, R.nameEl, icon("chev", 12, 2.8)),
+          R.stateEl)));
+    const fade = h("div", { class: "room-fade", "aria-hidden": "true" });
     R.photoInput = h("input", { type: "file", accept: "image/*,video/*", multiple: true, class: "sr-only", tabindex: "-1", "aria-hidden": "true" });
     R.fileInput = h("input", { type: "file", multiple: true, class: "sr-only", tabindex: "-1", "aria-hidden": "true" });
     for (const inp of [R.photoInput, R.fileInput]) {
@@ -1374,7 +1493,7 @@
       h("button", { class: "icon-btn attach-btn glass", type: "button", "aria-label": "사진·파일 보내기", onclick: attachSheet }, icon("plus", 22)),
       h("label", { class: "input-wrap glass" }, R.input),
       R.sendBtn, R.photoInput, R.fileInput);
-    R.el = h("div", { class: "room" + (S.shell.main.querySelector(".room") ? " swap" : "") }, R.list, head, R.connBar, composer);
+    R.el = h("div", { class: "room" + (S.shell.main.querySelector(".room") ? " swap" : "") }, R.list, fade, head, R.connBar, composer);
     S.shell.main.replaceChildren(R.el);
     if ("ResizeObserver" in window) {
       R.ro = new ResizeObserver(() => {
@@ -1556,14 +1675,14 @@
       if (R.kind === "group") {
         R.title = (d.room && d.room.title) || R.title;
         R.nameEl.textContent = R.title;
-        R.avatarSlot.replaceChildren(groupAvatar(38));
+        R.avatarSlot.replaceChildren(groupAvatar(56));
       } else {
         const peer = d.members.find((m) => m.id !== S.me.id);
         if (peer) {
           R.peerId = peer.id;
           R.title = peer.name;
           R.nameEl.textContent = peer.name;
-          R.avatarSlot.replaceChildren(avatar(userOf(peer.id) || peer, 38));
+          R.avatarSlot.replaceChildren(avatar(userOf(peer.id) || peer, 56));
         }
       }
       R.present = d.present || [];
