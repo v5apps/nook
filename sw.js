@@ -1,6 +1,6 @@
 // Nook 서비스 워커: 앱 화면을 저장해 두어 빨리 열리게 해요.
 // 새 버전을 올릴 때는 VERSION 숫자를 올려 주세요.
-const VERSION = "nook-v12";
+const VERSION = "nook-v13";
 const SHELL = [
   "./",
   "index.html",

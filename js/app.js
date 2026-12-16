@@ -669,7 +669,8 @@
   function tabbar(active) {
     const unread = totalUnread();
     const idx = Math.max(0, TABS.findIndex((t) => t[0] === active));
-    const lens = h("span", { class: "tab-lens", "aria-hidden": "true" });
+    const body = h("span", { class: "lens-body" });
+    const lens = h("span", { class: "tab-lens", "aria-hidden": "true" }, body);
     const links = TABS.map(([id, label, ic], i) => h("a", {
       class: "tab" + (i === idx ? " active" : ""),
       href: "#/" + id,
@@ -690,6 +691,20 @@
 
     let drag = null;
     let suppressClick = false;
+    // 누르면 커지는 유리 렌즈 + 움직이는 쪽으로 아주 살짝 고무처럼 늘어나기
+    const rub = { cur: 0, target: 0, dir: 1, raf: 0, lastX: 0, lastT: 0 };
+    const applyRubber = () => {
+      const s = rub.cur;
+      body.style.setProperty("--sx", (1.16 * (1 + s)).toFixed(3));
+      body.style.setProperty("--sy", (1.3 * (1 - s * 0.45)).toFixed(3));
+      body.style.transformOrigin = rub.dir > 0 ? "28% 50%" : "72% 50%";
+    };
+    const tick = () => {
+      rub.target *= 0.88;
+      rub.cur += (rub.target - rub.cur) * 0.45;
+      applyRubber();
+      rub.raf = drag || Math.abs(rub.cur) > 0.002 ? requestAnimationFrame(tick) : 0;
+    };
     const hot = (i) => links.forEach((a, j) => a.classList.toggle("hot", j === i));
     const moveTo = (x) => {
       const { left, width, pad, w } = drag;
@@ -707,6 +722,10 @@
       const i = drag.i;
       drag = null;
       nav.classList.remove("pressing");
+      rub.target = 0;
+      body.style.transition = "";
+      body.style.removeProperty("--sx");
+      body.style.removeProperty("--sy");
       lens.style.transition = "";
       lens.classList.add("slide");
       lens.style.transform = "";
@@ -720,6 +739,11 @@
       const pad = parseFloat(getComputedStyle(nav).paddingLeft) || 6;
       drag = { left: r.left, width: r.width, pad, w: (r.width - pad * 2) / TABS.length, i: idx };
       try { nav.setPointerCapture(e.pointerId); } catch {}
+      rub.cur = rub.target = 0;
+      rub.lastX = e.clientX;
+      rub.lastT = performance.now();
+      applyRubber();
+      if (!rub.raf) rub.raf = requestAnimationFrame(tick);
       nav.classList.add("pressing");
       lens.classList.remove("slide");
       lens.style.transition = "transform 0.12s cubic-bezier(0.2, 0.8, 0.2, 1)"; // 누른 곳으로 빠르게 한 번
@@ -729,6 +753,13 @@
     nav.addEventListener("pointermove", (e) => {
       if (!drag) return;
       lens.style.transition = "none"; // 끄는 동안은 손가락에 바로 붙어서
+      const now = performance.now();
+      const v = (e.clientX - rub.lastX) / Math.max(8, now - rub.lastT); // px/ms
+      rub.lastX = e.clientX;
+      rub.lastT = now;
+      if (Math.abs(v) > 0.02) rub.dir = Math.sign(v);
+      rub.target = Math.min(0.09, Math.abs(v) * 0.09); // 아주 미세하게만 (최대 9%)
+      body.style.transition = "transform 0.05s linear";
       moveTo(e.clientX);
     });
     nav.addEventListener("pointerup", () => { suppressClick = true; setTimeout(() => (suppressClick = false), 350); end(true); });
