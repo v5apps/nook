@@ -27,8 +27,24 @@
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --tabbar-h: calc(66px + var(--safe-bottom));
+
+  /* 모서리 둥글기: 기기 화면 모서리(--r-device)에서 시작해 안쪽으로 갈수록 여백만큼 줄어요 (동심원) */
+  --r-device: 14px;          /* app.js가 기기에 맞게 바꿔요 */
+  --gutter: 20px;            /* 화면 가장자리 ~ 카드 사이 여백 */
+  --card-pad: 16px;          /* 카드 안쪽 여백 */
+  --sheet-pad: 20px;         /* 시트 안쪽 여백 */
+  --r-outer: max(16px, calc(var(--r-device) - var(--gutter)));
+  --r-inner: max(8px, calc(var(--r-outer) - var(--card-pad)));
+  --r-sheet: var(--r-device);
+  --r-sheet-inner: max(10px, calc(var(--r-sheet) - var(--sheet-pad)));
+  --r-notice-inner: max(8px, calc(var(--r-outer) - 10px));
+  --r-seg-inner: max(6px, calc(var(--r-inner) - 3px));
   color-scheme: light;
 }
+@media (pointer: coarse) { :root { --r-device: 40px; } }
+@media (pointer: coarse) and (min-width: 744px) { :root { --r-device: 18px; } }
+@media (pointer: fine) { :root { --r-outer: 22px; } }
+@media (min-width: 768px) { :root { --r-sheet: 28px; } }
 
 @media (prefers-color-scheme: dark) {
   :root {
@@ -170,7 +186,7 @@ img { max-width: 100%; }
   margin: 4px 20px 10px;
   display: flex; align-items: center; gap: 8px;
   height: 40px; padding: 0 12px;
-  border-radius: 12px; background: var(--bg2); color: var(--sub);
+  border-radius: var(--r-outer); background: var(--bg2); color: var(--sub);
   transition: box-shadow 0.2s;
 }
 .search:focus-within { box-shadow: 0 0 0 2px var(--accent-soft); }
@@ -367,8 +383,8 @@ img { max-width: 100%; }
 .auth-card {
   width: 100%; max-width: 420px; margin: auto;
   display: flex; flex-direction: column; gap: 24px;
-  padding: 28px 22px;
-  border-radius: 28px;
+  padding: 24px var(--card-pad) var(--card-pad);
+  border-radius: var(--r-outer);
   border: 1px solid var(--glass-line);
   box-shadow: var(--shadow);
   animation: riseIn 0.45s var(--ease);
@@ -377,27 +393,27 @@ img { max-width: 100%; }
 .brand img { width: 80px; height: 80px; border-radius: 18px; box-shadow: 0 12px 28px rgba(120, 50, 20, 0.22); }
 .brand h1 { margin: 0; font-size: 28px; font-weight: 700; }
 .brand p { margin: 0; color: var(--sub); font-size: 15px; }
-.seg { position: relative; display: grid; grid-template-columns: 1fr 1fr; background: var(--bg2); border-radius: 12px; padding: 3px; }
+.seg { position: relative; display: grid; grid-template-columns: 1fr 1fr; background: var(--bg2); border-radius: var(--r-inner); padding: 3px; }
 .seg::before {
   content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px);
-  border-radius: 10px; background: var(--bg); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+  border-radius: var(--r-seg-inner); background: var(--bg); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
   transition: transform 0.3s var(--spring);
 }
 .seg[data-mode="signup"]::before { transform: translateX(100%); }
-.seg button { position: relative; border: 0; background: transparent; border-radius: 10px; height: 38px; font-size: 15px; font-weight: 600; color: var(--sub); transition: color 0.2s; }
+.seg button { position: relative; border: 0; background: transparent; border-radius: var(--r-seg-inner); height: 38px; font-size: 15px; font-weight: 600; color: var(--sub); transition: color 0.2s; }
 .seg button.on { color: var(--text); }
 form.stack { display: flex; flex-direction: column; gap: 14px; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span { font-size: 13px; font-weight: 600; color: var(--sub); }
 .field input {
-  height: 48px; padding: 0 14px; border-radius: 12px; width: 100%;
+  height: 48px; padding: 0 14px; border-radius: var(--r-inner); width: 100%;
   border: 1px solid var(--line); background: var(--bg2); outline: none; font-size: 16px; color: var(--text);
   transition: border-color 0.2s, background 0.2s, box-shadow 0.2s;
 }
 .field input:focus { border-color: var(--accent); background: var(--bg); box-shadow: 0 0 0 3px var(--accent-soft); }
 .field small { font-size: 12px; color: var(--sub); }
 .btn {
-  height: 50px; padding: 0 20px; border: 0; border-radius: 14px;
+  height: 50px; padding: 0 20px; border: 0; border-radius: var(--r-outer);
   font-size: 16px; font-weight: 600;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
   transition: transform 0.18s var(--spring), background 0.2s, opacity 0.2s;
@@ -408,6 +424,8 @@ form.stack { display: flex; flex-direction: column; gap: 14px; }
 .btn.secondary { background: var(--bg2); color: var(--text); }
 .btn.danger { background: var(--bg2); color: var(--danger); }
 .btn:disabled { opacity: 0.5; }
+.auth-card .btn, .card .btn { border-radius: var(--r-inner); }
+.sheet .btn, .sheet .field input { border-radius: var(--r-sheet-inner); }
 .err { color: var(--danger); font-size: 14px; min-height: 20px; margin: 0; }
 .err:not(:empty) { animation: shake 0.35s; }
 
@@ -420,9 +438,9 @@ form.stack { display: flex; flex-direction: column; gap: 14px; }
 }
 .sheet {
   width: 100%; max-width: 560px; max-height: 85%; overflow-y: auto; overflow-x: hidden;
-  border-radius: 24px 24px 0 0;
+  border-radius: var(--r-sheet) var(--r-sheet) 0 0;
   border: 1px solid var(--glass-line); border-bottom: 0;
-  padding: 10px 20px calc(var(--safe-bottom) + 20px);
+  padding: 10px var(--sheet-pad) calc(var(--safe-bottom) + var(--sheet-pad));
   box-shadow: var(--shadow);
   animation: sheetUp 0.36s var(--ease);
 }
@@ -430,7 +448,7 @@ form.stack { display: flex; flex-direction: column; gap: 14px; }
 .backdrop.closing .sheet { animation: sheetDown 0.2s ease forwards; }
 @media (min-width: 768px) {
   .backdrop { align-items: center; }
-  .sheet { border-radius: 24px; border-bottom: 1px solid var(--glass-line); max-width: 440px; padding-bottom: 20px; animation: zoomIn 0.3s var(--spring); }
+  .sheet { border-radius: var(--r-sheet); border-bottom: 1px solid var(--glass-line); max-width: 440px; padding: var(--sheet-pad); animation: zoomIn 0.3s var(--spring); }
   .backdrop.closing .sheet { animation: zoomOut 0.2s ease forwards; }
 }
 .sheet .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--line); margin: 0 auto 14px; }
@@ -442,18 +460,18 @@ form.stack { display: flex; flex-direction: column; gap: 14px; }
 .sheet-actions { display: flex; flex-direction: column; gap: 10px; }
 
 /* ---------- 설정 ---------- */
-.settings { padding: 0 20px 24px; display: flex; flex-direction: column; gap: 16px; }
-.card { border-radius: 16px; background: var(--bg3); padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+.settings { padding: 0 var(--gutter) 24px; display: flex; flex-direction: column; gap: 16px; }
+.card { border-radius: var(--r-outer); background: var(--bg3); padding: var(--card-pad); display: flex; flex-direction: column; gap: 12px; }
 .card h2 { margin: 0; font-size: 15px; font-weight: 700; }
 .kv { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
 .kv span:first-child { color: var(--sub); }
 .kv span:last-child { text-align: right; overflow-wrap: anywhere; min-width: 0; }
 
 /* ---------- 알림 안내 ---------- */
-.notice { margin: 2px 20px 10px; padding: 12px 8px 12px 16px; border-radius: 16px; background: var(--bg3); display: flex; align-items: center; gap: 10px; }
+.notice { margin: 2px var(--gutter) 10px; padding: 10px 10px 10px 16px; border-radius: var(--r-outer); background: var(--bg3); display: flex; align-items: center; gap: 10px; }
 .notice-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--sub); }
 .notice-text strong { font-size: 15px; color: var(--text); }
-.btn.small { height: 36px; padding: 0 14px; font-size: 14px; border-radius: 12px; flex: none; }
+.btn.small { height: 36px; padding: 0 14px; font-size: 14px; border-radius: var(--r-notice-inner); flex: none; }
 .steps { margin: 0 0 12px; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; font-size: 16px; line-height: 1.5; }
 .hint { font-size: 14px; color: var(--sub); line-height: 1.5; margin: 0; }
 

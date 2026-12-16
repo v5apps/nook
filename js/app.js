@@ -17,6 +17,24 @@
   });
   const wideMQ = window.matchMedia("(min-width: 768px)");
   const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+  // 기기 화면 모서리 둥글기에 맞추기 (CSS가 이 값에서 바깥·안쪽 둥글기를 계산해요)
+  function deviceRadius() {
+    const ua = navigator.userAgent;
+    const ios = /iP(hone|ad|od)/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const android = /Android/i.test(ua);
+    const coarse = window.matchMedia("(pointer: coarse)").matches;
+    const short = Math.min(screen.width, screen.height);
+    const long = Math.max(screen.width, screen.height);
+    if (ios) {
+      if (short >= 744) return 18;              // 아이패드
+      if (long / short < 2) return 12;          // 홈 버튼 있는 아이폰 (SE)
+      return short >= 428 ? 55 : 47;            // 페이스 ID 아이폰 (Plus·Pro Max는 더 둥글어요)
+    }
+    if (android || coarse) return short >= 600 ? 20 : 32; // 안드로이드 태블릿 / 폰
+    return 14;                                  // PC 창 모서리
+  }
+  document.documentElement.style.setProperty("--r-device", deviceRadius() + "px");
   const LS = {
     get(k, d = null) { try { const v = localStorage.getItem("nook." + k); return v == null ? d : JSON.parse(v); } catch { return d; } },
     set(k, v) { try { localStorage.setItem("nook." + k, JSON.stringify(v)); } catch {} },
