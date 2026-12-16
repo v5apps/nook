@@ -1369,9 +1369,10 @@
         for (const f of list.slice(0, 10)) sendFile(f);
       });
     }
-    const composer = h("div", { class: "composer glass" },
-      h("button", { class: "icon-btn", type: "button", "aria-label": "사진·파일 보내기", onclick: attachSheet }, icon("plus", 22)),
-      h("label", { class: "input-wrap" }, R.input),
+    // 입력줄 배경 없이 세 요소(+, 입력창, 보내기)가 각각 유리 알약으로 떠 있어요
+    const composer = h("div", { class: "composer" },
+      h("button", { class: "icon-btn attach-btn glass", type: "button", "aria-label": "사진·파일 보내기", onclick: attachSheet }, icon("plus", 22)),
+      h("label", { class: "input-wrap glass" }, R.input),
       R.sendBtn, R.photoInput, R.fileInput);
     R.el = h("div", { class: "room" + (S.shell.main.querySelector(".room") ? " swap" : "") }, R.list, head, R.connBar, composer);
     S.shell.main.replaceChildren(R.el);

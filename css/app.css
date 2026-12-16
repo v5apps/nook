@@ -348,7 +348,7 @@ img { max-width: 100%; }
   -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
   display: flex; flex-direction: column;
-  padding: calc(var(--head-h) + 10px) 14px calc(var(--comp-h) + 10px);
+  padding: calc(var(--head-h) + 10px) 14px calc(var(--comp-h) + var(--tab-bottom) + 14px);
 }
 .msgs-inner { margin-top: auto; display: flex; flex-direction: column; gap: 4px; }
 .day { align-self: center; margin: 10px 0; padding: 4px 12px; border-radius: 12px; background: var(--bg2); font-size: 12px; color: var(--sub); }
@@ -391,21 +391,33 @@ img { max-width: 100%; }
   animation: fadeIn 0.25s var(--ease);
 }
 
+/* 입력줄: 배경 없이 +, 입력창, 보내기가 각각 떠 있는 알약 (높이 48 · 둥글기 24로 셋 다 같게) */
 .composer {
-  position: absolute; left: 0; right: 0; bottom: 0; z-index: 3;
+  --ctl: 48px;
+  position: absolute; left: 0; right: 0; bottom: var(--tab-bottom); z-index: 3;
   display: flex; align-items: flex-end; gap: 8px;
-  padding: 8px 10px calc(var(--safe-bottom) + 10px);
-  border-top: 1px solid var(--glass-line);
+  padding: 0 var(--gutter);
+  pointer-events: none;
 }
+.composer > * { pointer-events: auto; }
+.composer .icon-btn {
+  width: var(--ctl); height: var(--ctl); border-radius: calc(var(--ctl) / 2);
+  border: 1px solid var(--glass-line);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.composer .attach-btn { color: var(--text); }
+.composer .send { border-color: transparent; }
 .input-wrap {
-  flex: 1; min-width: 0; display: flex; align-items: center; min-height: 44px; padding: 0 16px;
-  border: 1px solid var(--line); border-radius: 22px; background: var(--bg);
+  flex: 1; min-width: 0; display: flex; align-items: center;
+  min-height: var(--ctl); padding: 0 18px;
+  border: 1px solid var(--glass-line); border-radius: calc(var(--ctl) / 2);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12), 0 1px 2px rgba(0, 0, 0, 0.06);
   transition: border-color 0.2s, box-shadow 0.2s;
 }
-.input-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.input-wrap:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 6px 20px rgba(0, 0, 0, 0.12); }
 .input-wrap textarea {
   flex: 1; min-width: 0; border: 0; outline: none; background: transparent; resize: none;
-  font-size: 16px; line-height: 22px; padding: 10px 0; max-height: 120px; color: var(--text);
+  font-size: 16px; line-height: 22px; padding: 12px 0; max-height: 120px; color: var(--text);
 }
 .input-wrap textarea::placeholder { color: var(--sub); }
 .send { background: var(--accent); color: var(--on-accent); }
