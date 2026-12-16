@@ -83,6 +83,12 @@
     check: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
     swipe: '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5"/>',
     chev: '<path d="M9 6l6 6-6 6"/>',
+    copy: '<rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+    select: '<circle cx="12" cy="12" r="9"/><path d="M8 12.2l2.8 2.8L16.5 9"/>',
+    trash: '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
+    share: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
+    undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+    smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
     retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
   };
   function icon(name, size = 22, stroke = 2) {
@@ -1488,6 +1494,8 @@
       kind: chat.kind || (rid.startsWith("g.") ? "group" : "dm"),
       typers: new Map(),
       lastSeen: {},
+      hidden: new Set((LS.get("hidden." + rid, []) || []).map(String)),
+      selecting: null,
       media: new Map(),
       localUrls: new Map(),
     };
@@ -1525,6 +1533,40 @@
     R.list.addEventListener("scroll", () => {
       if (R.list.scrollTop < 60) loadMore();
     }, { passive: true });
+    // 말풍선 꾹 누르기 → 반응·메뉴 (PC는 오른쪽 클릭)
+    R.list.addEventListener("pointerdown", (e) => {
+      if (R.selecting || e.button !== 0) return;
+      const bw = e.target.closest && e.target.closest(".bwrap");
+      if (!bw) return;
+      const x0 = e.clientX, y0 = e.clientY;
+      clearTimeout(R.lpTimer);
+      bw.classList.add("pressing");
+      const cleanup = () => {
+        clearTimeout(R.lpTimer);
+        bw.classList.remove("pressing");
+        R.list.removeEventListener("pointermove", move);
+        R.list.removeEventListener("pointerup", cleanup);
+        R.list.removeEventListener("pointercancel", cleanup);
+      };
+      const move = (ev) => { if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) cleanup(); };
+      R.list.addEventListener("pointermove", move);
+      R.list.addEventListener("pointerup", cleanup);
+      R.list.addEventListener("pointercancel", cleanup);
+      R.lpTimer = setTimeout(() => {
+        cleanup();
+        R.lpFired = Date.now();
+        if (navigator.vibrate) try { navigator.vibrate(10); } catch {}
+        openMsgMenu(R, bw);
+      }, 420);
+    });
+    R.list.addEventListener("click", (e) => {
+      if (R.lpFired && Date.now() - R.lpFired < 700) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
+    R.list.addEventListener("contextmenu", (e) => {
+      const bw = e.target.closest && e.target.closest(".bwrap");
+      e.preventDefault();
+      if (bw && !R.selecting) openMsgMenu(R, bw);
+    });
 
     // 머리말과 입력창은 반투명 유리처럼 메시지 위에 떠 있어요
     // 상단 줄 없이: 왼쪽 위 떠 있는 뒤로 버튼 + 가운데 프로필 사진과 유리 이름표 (아이메시지처럼)
@@ -1555,7 +1597,17 @@
       h("button", { class: "icon-btn attach-btn glass", type: "button", "aria-label": "사진·파일 보내기", onclick: attachSheet }, icon("plus", 22)),
       h("label", { class: "input-wrap glass" }, R.input, R.sendBtn),
       R.photoInput, R.fileInput);
-    R.el = h("div", { class: "room" + (S.shell.main.querySelector(".room") ? " swap" : "") }, R.list, fade, head, R.connBar, composer);
+    R.doneBtn = h("button", { class: "done-btn glass", type: "button", onclick: () => exitSelect(R) }, "완료");
+    R.selConfirm = h("button", { class: "sel-confirm glass", type: "button", onclick: () => deleteSelected(R) }, "");
+    R.selBar = h("div", { class: "sel-bar" },
+      h("button", { class: "icon-btn glass", type: "button", "aria-label": "선택한 메시지 삭제", onclick: () => {
+        if (!R.selecting || !R.selecting.size) return;
+        R.selConfirm.textContent = `${R.selecting.size}개의 메시지 삭제`;
+        R.selBar.classList.toggle("confirming");
+      } }, icon("trash", 22, 2)),
+      R.selConfirm,
+      h("button", { class: "icon-btn glass", type: "button", "aria-label": "선택한 메시지 공유", onclick: () => shareSelected(R) }, icon("share", 22, 2)));
+    R.el = h("div", { class: "room" + (S.shell.main.querySelector(".room") ? " swap" : "") }, R.list, fade, head, R.connBar, composer, R.doneBtn, R.selBar);
     S.shell.main.replaceChildren(R.el);
     if ("ResizeObserver" in window) {
       R.ro = new ResizeObserver(() => {
@@ -1794,6 +1846,20 @@
       showTyping();
       return;
     }
+    if (d.t === "react") {
+      const m = R.msgs.find((x) => x.seq === d.seq);
+      if (m) {
+        m.reactions = { ...(m.reactions || {}) };
+        if (d.emoji) m.reactions[d.uid] = d.emoji; else delete m.reactions[d.uid];
+        renderMessages(false);
+      }
+      return;
+    }
+    if (d.t === "unsent") {
+      const m = R.msgs.find((x) => x.seq === d.seq);
+      if (m) { m.kind = "unsent"; m.text = ""; m.reactions = {}; renderMessages(false); }
+      return;
+    }
     if (d.t === "members") {
       const names = {};
       for (const m of d.members) {
@@ -1877,6 +1943,162 @@
     document.body.append(back);
   }
 
+  // ---------- 말풍선 반응 · 꾹 누르기 메뉴 · 선택 ----------
+  const QUICK_REACTIONS = ["❤️", "👍", "👎", "😂", "‼️", "❓"];
+  const MORE_EMOJI = "😀 😁 😆 🥹 😊 😍 🥰 😘 😋 😎 🤩 🥳 😏 😮 😢 😭 😤 😡 🤯 😱 🤔 🫡 🤗 🙄 😴 🤤 😇 🤭 🫠 😬 👏 🙌 🙏 💪 👌 ✌️ 🤞 🫶 👀 🔥 ✨ 🎉 💯 ✅ ❌ 💔 💕 💖 🍀 🌈 ☀️ ⭐ 🍕 🍰 ☕ 🍺 🎂 🎁 ⚽ 🏀 🎮 🎵 📸 🐶 🐱".split(" ");
+
+  function reactionBadge(m, mine) {
+    const r = m.reactions || {};
+    const vals = Object.values(r);
+    if (!vals.length) return null;
+    const uniq = [...new Set(vals)].slice(0, 3);
+    const meToo = S.me && r[S.me.id];
+    return h("span", { class: "react-badge glass" + (mine ? " left" : " right") + (meToo ? " me" : ""), "aria-label": `반응 ${vals.join(" ")}` },
+      uniq.map((e) => h("span", null, e)), vals.length > 1 ? h("b", null, vals.length) : null);
+  }
+
+  function findMsg(R, key) {
+    return R.msgs.find((m) => msgKey(m) === key) || [...R.pending.values()].find((m) => msgKey(m) === key);
+  }
+
+  function sendReaction(R, m, emoji) {
+    const cur = (m.reactions || {})[S.me.id];
+    const next = cur === emoji ? null : emoji;
+    m.reactions = { ...(m.reactions || {}) };
+    if (next) m.reactions[S.me.id] = next; else delete m.reactions[S.me.id];
+    R.live.send({ t: "react", seq: m.seq, emoji: next });
+    renderMessages(false);
+  }
+
+  let menuOpen = null;
+  function openMsgMenu(R, bw) {
+    if (menuOpen) return;
+    const m = findMsg(R, bw.dataset.key);
+    if (!m || m.pending || !m.seq || m.kind === "unsent") return;
+    const mine = m.sender === S.me.id;
+    const media = m.kind && m.kind !== "text";
+    let meta = null;
+    if (media) { try { meta = JSON.parse(m.text); } catch {} }
+    // 누르는 동안 살짝 줄어든 상태라 원래 크기로 되돌려 계산해요
+    const r0 = bw.getBoundingClientRect();
+    const bwW = bw.offsetWidth, bwH = bw.offsetHeight;
+    const rect = { left: r0.left + (r0.width - bwW) / 2, top: r0.top + (r0.height - bwH) / 2, width: bwW, height: bwH };
+    rect.right = rect.left + bwW;
+    const prev = document.activeElement;
+
+    const close = () => {
+      if (!menuOpen) return;
+      menuOpen = null;
+      document.removeEventListener("keydown", onKey);
+      ov.classList.add("closing");
+      setTimeout(() => ov.remove(), reduceMotion.matches ? 0 : 200);
+      if (prev && prev.focus) try { prev.focus({ preventScroll: true }); } catch {}
+    };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    const mine0 = (m.reactions || {})[S.me.id];
+    const bar = h("div", { class: "mm-react glass", role: "toolbar", "aria-label": "반응 남기기" },
+      QUICK_REACTIONS.map((e) => h("button", { type: "button", class: "mm-emo" + (mine0 === e ? " on" : ""), "aria-label": `${e} 반응`, onclick: () => { sendReaction(R, m, e); close(); } }, e)),
+      h("button", { type: "button", class: "mm-emo more", "aria-label": "다른 이모지", onclick: () => { close(); emojiSheet((e) => sendReaction(R, m, e)); } }, icon("smile", 22, 1.8)));
+    const item = (ic, label, fn, danger) => h("button", { type: "button", class: "mm-item" + (danger ? " danger" : ""), onclick: () => { close(); fn(); } }, h("span", null, label), icon(ic, 19, 1.9));
+    const items = [];
+    if (!media) items.push(item("copy", "복사", async () => {
+      try { await navigator.clipboard.writeText(m.text); toast("복사했어요"); } catch { toast("복사하지 못했어요"); }
+    }));
+    if (media && meta) items.push(item("download", "저장", () => {
+      const a = h("a", { href: meta.url, download: meta.name || "", target: "_blank", rel: "noopener" });
+      document.body.append(a); a.click(); a.remove();
+    }));
+    items.push(item("select", "선택", () => enterSelect(R, m.seq)));
+    if (mine) items.push(item("undo", "보내기 취소", () => R.live.send({ t: "unsend", seq: m.seq })));
+    items.push(h("div", { class: "mm-sep" }));
+    items.push(item("trash", "삭제", () => hideMsgs(R, [m.seq]), true));
+    const menu = h("div", { class: "mm-menu glass", role: "menu" }, items);
+    const clone = h("div", { class: "mm-clone msg " + (mine ? "mine" : "theirs") }, bw.firstChild.cloneNode(true));
+    const ov = h("div", { class: "mm", role: "dialog", "aria-modal": "true", "aria-label": "메시지 메뉴", onclick: (e) => { if (e.target === ov) close(); } }, clone, bar, menu);
+    document.body.append(ov);
+    menuOpen = ov;
+    document.addEventListener("keydown", onKey);
+
+    // 위치: 말풍선 자리 그대로, 위에 반응 줄, 아래에 메뉴. 화면을 넘으면 전체를 올리거나 내려요.
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const barW = bar.offsetWidth, barH = bar.offsetHeight, menuW = menu.offsetWidth, menuH = menu.offsetHeight;
+    const gap = 10, edge = 10;
+    let top = rect.top;
+    const need = barH + gap + rect.height + gap + menuH;
+    const safeTop = 50, safeBottom = vh - 20;
+    if (top - gap - barH < safeTop) top = safeTop + barH + gap;
+    if (top + rect.height + gap + menuH > safeBottom) top = Math.max(safeTop + barH + gap, safeBottom - menuH - gap - rect.height);
+    if (need > safeBottom - safeTop) top = safeTop + barH + gap; // 아주 큰 사진
+    const clampX = (x, w) => Math.max(edge, Math.min(vw - edge - w, x));
+    clone.style.cssText = `left:${mine ? rect.left - 2 : rect.left}px;top:${rect.top}px;width:${rect.width + 2}px;--dy:${top - rect.top}px;transform-origin:${mine ? "right" : "left"} center`;
+    const anchorX = mine ? rect.right : rect.left;
+    bar.style.left = clampX(mine ? anchorX - barW : anchorX, barW) + "px";
+    bar.style.top = top - gap - barH + "px";
+    bar.style.transformOrigin = mine ? "right bottom" : "left bottom";
+    menu.style.left = clampX(mine ? anchorX - menuW : anchorX, menuW) + "px";
+    menu.style.top = Math.min(top + rect.height + gap, vh - menuH - 12) + "px";
+    menu.style.transformOrigin = mine ? "right top" : "left top";
+    requestAnimationFrame(() => ov.classList.add("show"));
+    const first = bar.querySelector("button");
+    if (first) first.focus({ preventScroll: true });
+  }
+
+  function emojiSheet(onPick) {
+    let close;
+    close = openSheet(
+      h("h2", null, "반응 남기기"),
+      h("div", { class: "emoji-grid" }, MORE_EMOJI.map((e) => h("button", { type: "button", class: "emoji-btn", "aria-label": e, onclick: () => { onPick(e); close(); } }, e))));
+  }
+
+  function hideMsgs(R, seqs) {
+    for (const s of seqs) R.hidden.add(String(s));
+    LS.set("hidden." + R.id, [...R.hidden].slice(-2000));
+    toast(seqs.length > 1 ? `${seqs.length}개의 메시지를 지웠어요` : "메시지를 지웠어요");
+    renderMessages(false);
+  }
+
+  function enterSelect(R, seq) {
+    R.selecting = new Set(seq ? [seq] : []);
+    R.el.classList.add("selecting");
+    R.selBar.classList.remove("confirming");
+    setTyping(false);
+    R.input.blur();
+    drawMessages(false);
+  }
+
+  function exitSelect(R) {
+    R.selecting = null;
+    R.el.classList.remove("selecting");
+    R.selBar.classList.remove("confirming");
+    drawMessages(false);
+  }
+
+  function toggleSelect(R, seq) {
+    if (!R.selecting) return;
+    if (R.selecting.has(seq)) R.selecting.delete(seq); else R.selecting.add(seq);
+    R.selBar.classList.remove("confirming");
+    drawMessages(false);
+  }
+
+  function deleteSelected(R) {
+    if (!R.selecting || !R.selecting.size) return;
+    const seqs = [...R.selecting];
+    exitSelect(R);
+    hideMsgs(R, seqs);
+  }
+
+  async function shareSelected(R) {
+    if (!R.selecting || !R.selecting.size) return;
+    const texts = R.msgs.filter((m) => R.selecting.has(m.seq)).map((m) => {
+      if (!m.kind || m.kind === "text") return m.text;
+      try { const x = JSON.parse(m.text); return `${x.name} ${x.url}`; } catch { return ""; }
+    }).filter(Boolean).join("\n");
+    try {
+      if (navigator.share) await navigator.share({ text: texts });
+      else { await navigator.clipboard.writeText(texts); toast("복사했어요. 원하는 곳에 붙여 넣으세요"); }
+    } catch {}
+  }
+
   function loadMore() {
     const R = S.room;
     if (!R || !R.hasMore || R.loadingMore || !R.msgs.length) return;
@@ -1951,9 +2173,10 @@
       R.list.scrollTop = R.list.scrollHeight;
       return;
     }
-    const all = [...R.msgs, ...[...R.pending.values()].filter((p) => !R.msgs.some((m) => m.cid === p.cid))];
+    const all = [...R.msgs.filter((m) => !R.hidden.has(String(m.seq))), ...[...R.pending.values()].filter((p) => !R.msgs.some((m) => m.cid === p.cid))];
     const others = Object.keys(R.names).filter((id) => id !== S.me.id);
     const group = R.kind === "group";
+    const sel = R.selecting;
     const nodes = [];
     if (R.hasMore) nodes.push(h("div", { class: "loading-more" }, R.loadingMore ? "불러오는 중…" : "위로 올리면 이전 대화를 불러와요"));
     if (!all.length) nodes.push(h("div", { class: "empty fade-in" }, h("strong", null, group ? R.title : `${R.title || "친구"}님과의 대화`), "첫 메시지를 보내 보세요."));
@@ -1966,6 +2189,11 @@
       const mine = m.sender === S.me.id;
       if (m.kind === "system") {
         nodes.push(h("div", { class: "sys" }, m.text));
+        return;
+      }
+      if (m.kind === "unsent") {
+        const who = mine ? "" : ((userOf(m.sender) || {}).name || R.names[m.sender] || "상대") + "님이 ";
+        nodes.push(h("div", { class: "sys unsent" }, `${who}메시지를 보내지 않았어요`));
         return;
       }
       const sameAsNext = next && next.sender === m.sender && dayKey(next.at) === dk && Math.floor(next.at / 60000) === Math.floor(m.at / 60000);
@@ -1982,17 +2210,26 @@
       if (!sameAsNext && !m.pending) metaKids.push(h("span", { class: "time" }, clock(m.at)));
       const meta = metaKids.length ? h("div", { class: "meta" }, metaKids) : null;
       const key = msgKey(m);
-      const bubble = !m.kind || m.kind === "text" ? h("div", { class: "bubble" }, richText(m.text)) : mediaNode(R, m, key);
+      const inner = !m.kind || m.kind === "text" ? h("div", { class: "bubble" }, richText(m.text)) : mediaNode(R, m, key);
+      const badge = reactionBadge(m, mine);
+      const bubble = h("div", { class: "bwrap", "data-key": key }, inner, badge);
       const fresh = !R.seen.has(key);
       if (fresh) R.seen.add(key);
-      const row = h("div", { class: "msg " + (mine ? "mine" : "theirs") + (m.pending ? " pending" : "") + (newGroup && i ? " gap" : "") + (fresh ? " pop" : "") + (group && !mine ? " in-group" : ""), "data-cid": m.cid || null },
+      const row = h("div", { class: "msg " + (mine ? "mine" : "theirs") + (m.pending ? " pending" : "") + (newGroup && i ? " gap" : "") + (fresh ? " pop" : "") + (group && !mine ? " in-group" : "") + (badge ? " has-react" : ""), "data-cid": m.cid || null },
         mine ? [meta, bubble] : [bubble, meta]);
+      let node = row;
       if (group && !mine) {
         const u = userOf(m.sender) || { id: m.sender, name: R.names[m.sender] || "(나간 사람)" };
-        nodes.push(h("div", { class: "msg-g" + (newGroup && i ? " gap" : "") },
+        node = h("div", { class: "msg-g" + (newGroup && i ? " gap" : "") },
           h("div", { class: "msg-av" }, newGroup ? avatar(u, 34) : null),
-          h("div", { class: "msg-col" }, newGroup ? h("span", { class: "sender" }, u.name) : null, row)));
-      } else nodes.push(row);
+          h("div", { class: "msg-col" }, newGroup ? h("span", { class: "sender" }, u.name) : null, row));
+      }
+      if (sel && m.seq && !m.pending) {
+        const on = sel.has(m.seq);
+        node = h("div", { class: "sel-row" + (on ? " on" : ""), role: "checkbox", "aria-checked": String(on), tabindex: "0", onclick: () => toggleSelect(R, m.seq) },
+          h("span", { class: "sel-box", "aria-hidden": "true" }, icon("check", 14, 3)), node);
+      }
+      nodes.push(node);
     });
     R.inner.replaceChildren(...nodes, R.typingRow);
     if (stick) R.list.scrollTop = R.list.scrollHeight;

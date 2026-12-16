@@ -830,6 +830,7 @@ export class Room extends DurableObject {
         kind TEXT NOT NULL DEFAULT 'text', text TEXT NOT NULL, at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS messages_cid ON messages (cid);
+      CREATE TABLE IF NOT EXISTS reactions (seq INTEGER NOT NULL, uid TEXT NOT NULL, emoji TEXT NOT NULL, PRIMARY KEY (seq, uid));
     `);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
@@ -921,7 +922,17 @@ export class Room extends DurableObject {
     const rows = before
       ? this.sql.exec("SELECT * FROM messages WHERE seq < ? ORDER BY seq DESC LIMIT ?", before, limit).toArray()
       : this.sql.exec("SELECT * FROM messages ORDER BY seq DESC LIMIT ?", limit).toArray();
-    return rows.reverse().map(rowToMsg);
+    const list = rows.reverse().map(rowToMsg);
+    if (list.length) {
+      // 반응(이모지)도 같이
+      const rs = this.sql.exec("SELECT seq, uid, emoji FROM reactions WHERE seq BETWEEN ? AND ?", list[0].seq, list[list.length - 1].seq).toArray();
+      const by = new Map(list.map((m) => [m.seq, m]));
+      for (const r of rs) {
+        const m = by.get(r.seq);
+        if (m) (m.reactions || (m.reactions = {}))[r.uid] = r.emoji;
+      }
+    }
+    return list;
   }
 
   present(except) {
@@ -1033,6 +1044,41 @@ export class Room extends DurableObject {
     if (m.t === "history") {
       const before = Math.floor(Number(m.before) || 0);
       if (before > 0) ws.send(JSON.stringify({ t: "history", messages: this.messages(50, before) }));
+      return;
+    }
+
+    // 반응 남기기 (한 사람당 메시지 하나에 하나, 같은 걸 다시 누르면 지워져요)
+    if (m.t === "react") {
+      const seq = Math.floor(Number(m.seq) || 0);
+      const row = this.sql.exec("SELECT kind FROM messages WHERE seq = ?", seq).toArray()[0];
+      if (!row || row.kind === "system" || row.kind === "unsent") return;
+      const emoji = m.emoji == null ? "" : String(m.emoji).slice(0, 16);
+      if (emoji) this.sql.exec("INSERT OR REPLACE INTO reactions (seq, uid, emoji) VALUES (?, ?, ?)", seq, uid, emoji);
+      else this.sql.exec("DELETE FROM reactions WHERE seq = ? AND uid = ?", seq, uid);
+      this.broadcast({ t: "react", seq, uid, emoji: emoji || null });
+      return;
+    }
+
+    // 보내기 취소 (내가 보낸 메시지만)
+    if (m.t === "unsend") {
+      const seq = Math.floor(Number(m.seq) || 0);
+      const row = this.sql.exec("SELECT * FROM messages WHERE seq = ?", seq).toArray()[0];
+      if (!row || row.sender !== uid || row.kind === "unsent") return;
+      this.sql.exec("UPDATE messages SET kind = 'unsent', text = '' WHERE seq = ?", seq);
+      this.sql.exec("DELETE FROM reactions WHERE seq = ?", seq);
+      this.broadcast({ t: "unsent", seq });
+      if (seq === this.lastSeq()) {
+        const members = this.members();
+        const { id: roomId, kind, title } = this.info();
+        const sender = members.find((x) => x.id === uid);
+        await Promise.all(members.map((mem) => {
+          const other = kind === "dm" ? members.find((x) => x.id !== mem.id) : null;
+          return hub(this.env, mem.id).roomEvent({
+            roomId, kind, title: kind === "group" ? title : other ? other.name : "", peerId: other ? other.id : null,
+            lastText: "메시지를 보내지 않았어요", lastSender: sender ? sender.name : "", lastAt: row.at, lastSeq: seq, notify: false,
+          }).catch(() => {});
+        }));
+      }
     }
   }
 
