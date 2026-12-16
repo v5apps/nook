@@ -24,6 +24,7 @@ const FILE_URL_RE = /^https?:\/\/[^\s/]+\/f\/[A-Za-z0-9_-]{22}\/\S{0,300}$/;
 const MAX_TEXT = 4000;
 const MAX_FILE = 25 * 1024 * 1024; // 파일 하나 최대 25MB
 const MAX_AVATAR = 2 * 1024 * 1024;
+const MAX_COVER = 5 * 1024 * 1024;
 const CHUNK = 1024 * 1024; // 1MB씩 나눠 저장
 const enc = new TextEncoder();
 
@@ -195,6 +196,14 @@ export default {
         const r = await storeUpload(env, req, { uid, rid: "", max: MAX_AVATAR, onlyImage: true });
         if (r.error) return fail(r.status, r.error);
         const u = await dir(env).updateProfile(uid, { avatar: r.file.url });
+        if (u.error) return fail(400, u.error);
+        return json({ user: u.user });
+      }
+
+      if (p === "/api/me/cover" && m === "POST") {
+        const r = await storeUpload(env, req, { uid, rid: "", max: MAX_COVER, onlyImage: true });
+        if (r.error) return fail(r.status, r.error);
+        const u = await dir(env).updateProfile(uid, { cover: r.file.url });
         if (u.error) return fail(400, u.error);
         return json({ user: u.user });
       }
@@ -405,6 +414,7 @@ export class Directory extends DurableObject {
     `);
     const cols = this.sql.exec("PRAGMA table_info(users)").toArray().map((c) => c.name);
     if (!cols.includes("avatar")) this.sql.exec("ALTER TABLE users ADD COLUMN avatar TEXT NOT NULL DEFAULT ''");
+    if (!cols.includes("cover")) this.sql.exec("ALTER TABLE users ADD COLUMN cover TEXT NOT NULL DEFAULT ''");
   }
 
   getSecret() {
@@ -443,7 +453,7 @@ export class Directory extends DurableObject {
     } catch {
       return { error: "이미 쓰고 있는 아이디예요" };
     }
-    return { user: { id, name, status: "", avatar: "" } };
+    return { user: { id, name, status: "", avatar: "", cover: "" } };
   }
 
   async login(b) {
@@ -452,7 +462,7 @@ export class Directory extends DurableObject {
     const bad = { error: "아이디 또는 비밀번호가 맞지 않아요" };
     if (!row) return bad;
     if ((await pbkdf2(String(b.password || ""), row.salt)) !== row.hash) return bad;
-    return { user: { id: row.id, name: row.name, status: row.status, avatar: row.avatar || "" } };
+    return { user: { id: row.id, name: row.name, status: row.status, avatar: row.avatar || "", cover: row.cover || "" } };
   }
 
   getUsers(ids) {
@@ -461,9 +471,9 @@ export class Directory extends DurableObject {
     for (let i = 0; i < list.length; i += 90) {
       const chunk = list.slice(i, i + 90);
       const rows = this.sql
-        .exec(`SELECT id, name, status, avatar FROM users WHERE id IN (${chunk.map(() => "?").join(",")})`, ...chunk)
+        .exec(`SELECT id, name, status, avatar, cover FROM users WHERE id IN (${chunk.map(() => "?").join(",")})`, ...chunk)
         .toArray();
-      for (const r of rows) out.push({ id: r.id, name: r.name, status: r.status, avatar: r.avatar || "" });
+      for (const r of rows) out.push({ id: r.id, name: r.name, status: r.status, avatar: r.avatar || "", cover: r.cover || "" });
     }
     return out;
   }
@@ -479,9 +489,15 @@ export class Directory extends DurableObject {
       if (a && !FILE_URL_RE.test(a)) return { error: "프로필 사진 주소가 올바르지 않아요" };
       avatar = a;
     }
+    let cover = row.cover || "";
+    if (b.cover != null) {
+      const c = String(b.cover);
+      if (c && !FILE_URL_RE.test(c)) return { error: "배경 사진 주소가 올바르지 않아요" };
+      cover = c;
+    }
     if (!name) return { error: "이름을 입력해 주세요" };
-    this.sql.exec("UPDATE users SET name = ?, status = ?, avatar = ? WHERE id = ?", name, status, avatar, uid);
-    return { user: { id: uid, name, status, avatar } };
+    this.sql.exec("UPDATE users SET name = ?, status = ?, avatar = ?, cover = ? WHERE id = ?", name, status, avatar, cover, uid);
+    return { user: { id: uid, name, status, avatar, cover } };
   }
 }
 

@@ -88,6 +88,8 @@
     trash: '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/>',
     share: '<path d="M12 3v12M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/>',
     undo: '<path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>',
+    more: '<circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/>',
+    sparkle: '<path d="M12 3l1.9 5.6L19.5 10.5l-5.6 1.9L12 18l-1.9-5.6L4.5 10.5l5.6-1.9z"/>',
     smile: '<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0"/><path d="M9 9.5h.01M15 9.5h.01"/>',
     retry: '<path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 5v6h-6"/>',
   };
@@ -537,6 +539,7 @@
     const [view, ...rest] = hash.split("/");
     if (view === "room" && rest.length) return { view: "room", id: decodeURIComponent(rest.join("/")) };
     if (view === "friends" || view === "settings") return { view };
+    if (view === "me") return { view: "me" };
     return { view: "chats" };
   }
 
@@ -569,12 +572,15 @@
     startHub();
     const sh = ensureShell();
     const r = route();
-    if (r.view !== "room") S.sideView = r.view;
+    if (r.view !== "room" && r.view !== "me") S.sideView = r.view;
+    if (r.view === "me" && !S.sideView) S.sideView = "friends";
     S.view = r.view;
     // 앱 안에서 누른 이동이면 밀리는 애니메이션, 기기 제스처(밀어서 뒤로 가기)·뒤로 버튼이면 바로 바꿔요
     const byApp = Date.now() - S.uiNav < 800;
     S.uiNav = 0; // 한 번 쓰면 끝 (그다음 기기 제스처는 애니메이션 없이)
     const animate = byApp && !wideMQ.matches && !reduceMotion.matches;
+    syncProfilePage(r.view === "me", byApp, byApp && !reduceMotion.matches);
+    if (r.view === "me") { renderSide(); updateTitle(); return; }
     const wasInRoom = sh.root.classList.contains("in-room");
     if (r.view === "room") {
       if (!S.room || S.room.id !== r.id) enterRoom(r.id);
@@ -940,7 +946,7 @@
     const me = S.me;
     const online = S.friends.filter((f) => f.online);
     const list = h("div", { class: "rows" },
-      h("button", { class: "me-card", type: "button", onclick: () => go("#/settings") },
+      h("button", { class: "me-card", type: "button", onclick: () => go("#/me"), "aria-label": "내 프로필 열기" },
         avatar(me, 60, { me: true }),
         h("div", { style: "flex:1;min-width:0;display:flex;flex-direction:column;gap:3px" },
           h("span", { class: "name" }, me.name),
@@ -1309,6 +1315,191 @@
       S.chats.set(r.roomId, { roomId: r.roomId, kind: "dm", title: r.title, peerId: r.peerId, lastText: "", lastSender: "", lastAt: 0, lastSeq: 0, unread: 0 });
     }
     go("#/room/" + encodeURIComponent(r.roomId));
+  }
+
+  // ---------- 내 프로필 화면 (친구 탭에서 내 프로필을 누르면 열려요) ----------
+  let pfPage = null;
+  function syncProfilePage(show, byApp, animate) {
+    if (show && !pfPage) {
+      pfPage = profilePage(byApp);
+      document.body.append(pfPage.el);
+      if (animate) pfPage.el.animate([{ transform: "translateY(100%)" }, { transform: "translateY(0)" }], SLIDE);
+    } else if (!show && pfPage) {
+      const p = pfPage;
+      pfPage = null;
+      p.dispose();
+      if (animate) {
+        p.el.style.pointerEvents = "none";
+        p.el.animate([{ transform: "translateY(0)" }, { transform: "translateY(100%)" }], { ...SLIDE, duration: 320, fill: "forwards" })
+          .finished.catch(() => {}).then(() => p.el.remove());
+      } else p.el.remove();
+    }
+  }
+
+  // 배경 사진은 긴 쪽 1600px로 줄여서 올려요
+  async function coverImage(file) {
+    const img = await loadImage(file);
+    const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
+    const c = document.createElement("canvas");
+    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
+    return canvasBlob(c, "image/jpeg", 0.86);
+  }
+
+  function profilePage(canGoBack) {
+    const el = h("div", { class: "pf", role: "dialog", "aria-modal": "true", "aria-label": "내 프로필" });
+    const st = { editing: false, av: null, cover: null, avOff: false, coverOff: false, urls: [] };
+    const pickAv = h("input", { type: "file", accept: "image/*", class: "sr-only", tabindex: "-1", "aria-hidden": "true" });
+    const pickCover = h("input", { type: "file", accept: "image/*", class: "sr-only", tabindex: "-1", "aria-hidden": "true" });
+    let nameIn, statusIn;
+
+    const close = () => {
+      if (st.editing) return stopEdit();
+      S.uiNav = Date.now();
+      if (canGoBack) history.back(); else location.replace("#/friends");
+    };
+    const onKey = (e) => { if (e.key === "Escape" && !document.querySelector(".backdrop")) close(); };
+    document.addEventListener("keydown", onKey);
+
+    const preview = (blob) => { const u = URL.createObjectURL(blob); st.urls.push(u); return u; };
+    const clearPending = () => {
+      st.urls.forEach((u) => URL.revokeObjectURL(u));
+      Object.assign(st, { av: null, cover: null, avOff: false, coverOff: false, urls: [] });
+    };
+    const stopEdit = () => { clearPending(); st.editing = false; draw(); };
+
+    pickAv.addEventListener("change", async () => {
+      const f = pickAv.files && pickAv.files[0]; pickAv.value = "";
+      if (!f) return;
+      try { const b = await squareImage(f, 320); st.av = { blob: b, url: preview(b) }; st.avOff = false; draw(); }
+      catch (e) { toast(e.message || "사진을 열지 못했어요"); }
+    });
+    pickCover.addEventListener("change", async () => {
+      const f = pickCover.files && pickCover.files[0]; pickCover.value = "";
+      if (!f) return;
+      try { const b = await coverImage(f); st.cover = { blob: b, url: preview(b) }; st.coverOff = false; draw(); }
+      catch (e) { toast(e.message || "사진을 열지 못했어요"); }
+    });
+
+    const choose = (title, has, onPick, onReset, resetLabel) => {
+      let c;
+      c = openSheet(h("h2", null, title),
+        h("div", { class: "sheet-actions col" },
+          h("button", { class: "btn primary", type: "button", onclick: () => { c(); onPick(); } }, icon("photo", 18), "앨범에서 고르기"),
+          has ? h("button", { class: "btn secondary", type: "button", onclick: () => { c(); onReset(); } }, resetLabel) : null));
+    };
+
+    async function save(btn) {
+      const name = nameIn.value.trim();
+      if (!name) { toast("이름을 입력해 주세요"); nameIn.focus(); return; }
+      btn.disabled = true;
+      btn.textContent = "저장 중…";
+      try {
+        if (st.av) await uploadBlob("/api/me/avatar", st.av.blob, "avatar.jpg");
+        if (st.cover) await uploadBlob("/api/me/cover", st.cover.blob, "cover.jpg");
+        const body = { name, status: statusIn.value };
+        if (st.avOff) body.avatar = "";
+        if (st.coverOff) body.cover = "";
+        const { user } = await api("/api/me", { method: "PATCH", body });
+        S.me = user; LS.set("me", user); rememberUsers([user]);
+        clearPending();
+        st.editing = false;
+        draw();
+        renderSide();
+        toast("프로필을 저장했어요");
+      } catch (e) {
+        toast(e.message || "저장하지 못했어요");
+        btn.disabled = false;
+        btn.textContent = "완료";
+      }
+    }
+
+    function draw() {
+      const me = S.me;
+      const ed = st.editing;
+      const coverSrc = st.cover ? st.cover.url : st.coverOff ? "" : me.cover || "";
+      const avUser = { ...me, avatar: st.av ? st.av.url : st.avOff ? "" : me.avatar };
+      const hasAv = !!avUser.avatar, hasCover = !!coverSrc;
+
+      const bg = h("div", { class: "pf-bg" + (hasCover ? "" : " plain"), "aria-hidden": "true" },
+        hasCover ? h("img", { src: coverSrc, alt: "", draggable: "false", decoding: "async" }) : null,
+        // 아래로 갈수록 점점 더 흐려지게 세 겹으로 겹쳐요
+        h("div", { class: "pf-blur b1" }), h("div", { class: "pf-blur b2" }), h("div", { class: "pf-blur b3" }),
+        h("div", { class: "pf-shade" }));
+
+      const top = ed
+        ? h("div", { class: "pf-top" },
+            h("button", { class: "pf-pill glass", type: "button", onclick: stopEdit }, "취소"),
+            h("button", { class: "pf-pill glass strong", type: "button", onclick: (e) => save(e.currentTarget) }, "완료"))
+        : h("div", { class: "pf-top" },
+            h("button", { class: "pf-circle glass", type: "button", "aria-label": "닫기", onclick: close }, icon("close", 22, 2.2)),
+            h("span", { class: "pf-sp" }),
+            h("button", { class: "pf-pill glass", type: "button", onclick: () => { st.editing = true; draw(); } }, "프로필 편집"),
+            h("button", { class: "pf-circle glass", type: "button", "aria-label": "더 보기", onclick: moreSheet }, icon("more", 22, 2)));
+
+      const coverBtn = ed ? h("button", { class: "pf-cover-btn glass", type: "button", onclick: () =>
+        choose("배경 사진", hasCover, () => pickCover.click(), () => { if (st.cover) clearOne("cover"); st.coverOff = true; draw(); }, "기본 배경으로") },
+        icon("camera", 18, 2), "배경 사진 바꾸기") : null;
+
+      const av = avatar(avUser, 96, { me: true });
+      const avEl = ed
+        ? h("button", { class: "pf-av edit", type: "button", "aria-label": "프로필 사진 바꾸기", onclick: () =>
+            choose("프로필 사진", hasAv, () => pickAv.click(), () => { if (st.av) clearOne("av"); st.avOff = true; draw(); }, "기본 이미지로") },
+            av, h("span", { class: "pf-cam glass" }, icon("camera", 16, 2.2)))
+        : h("button", { class: "pf-av", type: "button", "aria-label": hasAv ? "프로필 사진 크게 보기" : "프로필 사진", onclick: () => { if (hasAv) openViewer(avUser.avatar, me.name); } }, av);
+
+      const prevName = nameIn ? nameIn.value : me.name, prevStatus = statusIn ? statusIn.value : me.status || "";
+      nameIn = h("input", { class: "pf-name-in glass", value: ed ? prevName : me.name, maxlength: "20", "aria-label": "이름" });
+      statusIn = h("input", { class: "pf-status-in glass", value: ed ? prevStatus : me.status || "", maxlength: "60", placeholder: "상태 메시지", "aria-label": "상태 메시지" });
+
+      const info = h("div", { class: "pf-info" },
+        avEl,
+        ed ? nameIn : h("h1", { class: "pf-name" }, me.name),
+        ed ? statusIn : me.status ? h("p", { class: "pf-status" }, me.status) : null,
+        ed ? null : h("span", { class: "pf-id" }, "@" + me.id),
+        ed ? null : h("div", { class: "pf-actions" },
+          h("button", { type: "button", onclick: shareId }, icon("share", 20, 1.9), "아이디 공유"),
+          h("span", { class: "pf-vr", "aria-hidden": "true" }),
+          h("button", { type: "button", onclick: () => go("#/settings") }, icon("settings", 20, 1.9), "설정")));
+
+      const empty = !ed && !me.cover
+        ? h("div", { class: "pf-empty" },
+            h("span", { class: "pf-spark", "aria-hidden": "true" }, "✨"),
+            h("p", null, "내 프로필을 꾸며보세요."),
+            h("button", { class: "pf-pill glass", type: "button", onclick: () => { st.editing = true; draw(); } }, "프로필 편집"))
+        : null;
+
+      el.classList.toggle("editing", ed);
+      el.replaceChildren(bg, h("div", { class: "pf-content" }, top, h("div", { class: "pf-mid" }, coverBtn), info, empty), pickAv, pickCover);
+      if (ed) setTimeout(() => { if (st.editing && document.activeElement === document.body) nameIn.focus({ preventScroll: true }); }, 60);
+    }
+
+    function clearOne(k) { URL.revokeObjectURL(st[k].url); st[k] = null; }
+
+    async function shareId() {
+      const text = `Nook에서 저를 친구로 추가해 주세요: @${S.me.id}`;
+      try {
+        if (navigator.share) await navigator.share({ text });
+        else { await navigator.clipboard.writeText("@" + S.me.id); toast("아이디를 복사했어요"); }
+      } catch {}
+    }
+
+    function moreSheet() {
+      let c;
+      c = openSheet(h("h2", null, S.me.name),
+        h("div", { class: "sheet-actions col" },
+          h("button", { class: "btn secondary", type: "button", onclick: async () => {
+            c();
+            try { await navigator.clipboard.writeText("@" + S.me.id); toast("아이디를 복사했어요"); } catch { toast("복사하지 못했어요"); }
+          } }, icon("copy", 18), "아이디 복사"),
+          h("button", { class: "btn secondary", type: "button", onclick: () => { c(); go("#/settings"); } }, icon("settings", 18), "설정 열기")));
+    }
+
+    draw();
+    return {
+      el,
+      dispose() { document.removeEventListener("keydown", onKey); clearPending(); },
+    };
   }
 
   // ---------- 설정 ----------
