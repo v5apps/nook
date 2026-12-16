@@ -343,6 +343,7 @@
       if (lastSeen) S.room.lastSeen[id] = lastSeen;
       updateHeader();
     }
+    if (pfPage && pfPage.key === id && pfPage.refresh) pfPage.refresh();
     refreshLists();
   }
 
@@ -540,6 +541,7 @@
     if (view === "room" && rest.length) return { view: "room", id: decodeURIComponent(rest.join("/")) };
     if (view === "friends" || view === "settings") return { view };
     if (view === "me") return { view: "me" };
+    if (view === "u" && rest[0]) return { view: "u", id: decodeURIComponent(rest[0]) };
     return { view: "chats" };
   }
 
@@ -572,15 +574,16 @@
     startHub();
     const sh = ensureShell();
     const r = route();
-    if (r.view !== "room" && r.view !== "me") S.sideView = r.view;
-    if (r.view === "me" && !S.sideView) S.sideView = "friends";
+    const pfView = r.view === "me" || r.view === "u";
+    if (r.view !== "room" && !pfView) S.sideView = r.view;
+    if (pfView && !S.sideView) S.sideView = "friends";
     S.view = r.view;
     // 앱 안에서 누른 이동이면 밀리는 애니메이션, 기기 제스처(밀어서 뒤로 가기)·뒤로 버튼이면 바로 바꿔요
     const byApp = Date.now() - S.uiNav < 800;
     S.uiNav = 0; // 한 번 쓰면 끝 (그다음 기기 제스처는 애니메이션 없이)
     const animate = byApp && !wideMQ.matches && !reduceMotion.matches;
-    syncProfilePage(r.view === "me", byApp, byApp && !reduceMotion.matches);
-    if (r.view === "me") { renderSide(); updateTitle(); return; }
+    syncProfilePage(r.view === "me" ? "me" : r.view === "u" ? r.id : null, byApp, byApp && !reduceMotion.matches);
+    if (pfView) { renderSide(); updateTitle(); return; }
     const wasInRoom = sh.root.classList.contains("in-room");
     if (r.view === "room") {
       if (!S.room || S.room.id !== r.id) enterRoom(r.id);
@@ -957,7 +960,7 @@
       online.length ? [
         h("h2", { class: "section-title" }, `지금 접속 중 ${online.length}`),
         h("div", { class: "online-strip" }, online.map((f) =>
-          h("button", { type: "button", onclick: () => profileSheet(f), "aria-label": `${f.name} 프로필` },
+          h("button", { type: "button", onclick: () => openUserProfile(f.id), "aria-label": `${f.name} 프로필` },
             avatar(f, 56, { online: true }), h("span", { class: "n" }, f.name)))),
       ] : null,
       h("h2", { class: "section-title" }, `친구 ${S.friends.length}`),
@@ -965,7 +968,7 @@
         ? skeletonRows(5, 44)
         : S.friends.length
         ? [...S.friends].sort((a, b) => a.name.localeCompare(b.name, "ko")).map((f) =>
-            h("button", { class: "row", type: "button", style: "min-height:60px;padding-top:8px;padding-bottom:8px", onclick: () => profileSheet(f) },
+            h("button", { class: "row", type: "button", style: "min-height:60px;padding-top:8px;padding-bottom:8px", onclick: () => openUserProfile(f.id) },
               avatar(f, 44, { online: f.online }),
               h("div", { class: "row-main" },
                 h("span", { class: "row-name" }, f.name),
@@ -1319,9 +1322,18 @@
 
   // ---------- 내 프로필 화면 (친구 탭에서 내 프로필을 누르면 열려요) ----------
   let pfPage = null;
-  function syncProfilePage(show, byApp, animate) {
+  function openUserProfile(id) {
+    go(id === S.me.id ? "#/me" : "#/u/" + encodeURIComponent(id));
+  }
+
+  function syncProfilePage(key, byApp, animate) {
+    const show = !!key;
+    if (pfPage && pfPage.key !== key) {
+      const old = pfPage; pfPage = null; old.dispose(); old.el.remove();
+    }
     if (show && !pfPage) {
-      pfPage = profilePage(byApp);
+      pfPage = key === "me" ? profilePage(byApp) : userPage(key, byApp);
+      pfPage.key = key;
       document.body.append(pfPage.el);
       if (animate) pfPage.el.animate([{ transform: "translateY(100%)" }, { transform: "translateY(0)" }], SLIDE);
     } else if (!show && pfPage) {
@@ -1371,7 +1383,7 @@
     pickAv.addEventListener("change", async () => {
       const f = pickAv.files && pickAv.files[0]; pickAv.value = "";
       if (!f) return;
-      try { const b = await squareImage(f, 320); st.av = { blob: b, url: preview(b) }; st.avOff = false; draw(); }
+      try { const b = await cropAvatar(f); if (!b) return; st.av = { blob: b, url: preview(b) }; st.avOff = false; draw(); }
       catch (e) { toast(e.message || "사진을 열지 못했어요"); }
     });
     pickCover.addEventListener("change", async () => {
@@ -1502,6 +1514,183 @@
     };
   }
 
+  // ---------- 다른 사람 프로필 화면 ----------
+  function userPage(id, canGoBack) {
+    const el = h("div", { class: "pf", role: "dialog", "aria-modal": "true", "aria-label": "프로필" });
+    let busy = false;
+    const close = () => {
+      S.uiNav = Date.now();
+      if (canGoBack) history.back();
+      else location.replace(S.room ? "#/room/" + encodeURIComponent(S.room.id) : "#/friends");
+    };
+    const onKey = (e) => { if (e.key === "Escape" && !document.querySelector(".backdrop")) close(); };
+    document.addEventListener("keydown", onKey);
+
+    function info() {
+      const f = friendById(id);
+      const u = { ...(userOf(id) || {}), ...(f || {}) };
+      if (!u.id) u.id = id;
+      const R = S.room;
+      const on = R && id in R.online ? !!R.online[id] : !!u.online;
+      const seen = (R && R.lastSeen[id]) || u.lastSeen || 0;
+      return { u, f, on, seen };
+    }
+
+    function draw() {
+      const { u, f, on, seen } = info();
+      const hasCover = !!u.cover;
+      const bg = h("div", { class: "pf-bg" + (hasCover ? "" : " plain"), "aria-hidden": "true" },
+        hasCover ? h("img", { src: u.cover, alt: "", draggable: "false", decoding: "async" }) : null,
+        h("div", { class: "pf-blur b1" }), h("div", { class: "pf-blur b2" }), h("div", { class: "pf-blur b3" }),
+        h("div", { class: "pf-shade" }));
+      const top = h("div", { class: "pf-top" },
+        h("button", { class: "pf-circle glass", type: "button", "aria-label": "닫기", onclick: close }, icon("close", 22, 2.2)),
+        h("span", { class: "pf-sp" }),
+        hasCover ? h("button", { class: "pf-circle glass", type: "button", "aria-label": "배경 사진 크게 보기", onclick: () => openViewer(u.cover, u.name) }, icon("photo", 21, 2)) : null);
+      const av = avatar(u, 96, { online: on });
+      const avEl = h("button", { class: "pf-av", type: "button", "aria-label": u.avatar ? "프로필 사진 크게 보기" : "프로필 사진", onclick: () => { if (u.avatar) openViewer(u.avatar, u.name); } }, av);
+      const presence = on
+        ? h("span", { class: "pf-presence on" }, h("i", { "aria-hidden": "true" }), "접속 중")
+        : seen ? h("span", { class: "pf-presence" }, lastSeenText(seen)) : null;
+
+      const isFriend = !!f;
+      const sent = S.requestsOut.some((x) => x.id === id);
+      const got = S.requestsIn.find((x) => x.id === id);
+      const inThisRoom = S.room && S.room.peerId === id;
+      const chatBtn = h("button", { type: "button", onclick: async () => {
+        if (inThisRoom) return close();
+        if (busy) return; busy = true;
+        try { await startDm(id); } catch (e) { toast(e.message); } busy = false;
+      } }, icon("chats", 20, 1.9), inThisRoom ? "채팅으로" : "1:1 채팅");
+      const second = isFriend
+        ? h("button", { type: "button", onclick: async () => {
+            try { await navigator.clipboard.writeText("@" + id); toast("아이디를 복사했어요"); } catch { toast("복사하지 못했어요"); }
+          } }, icon("copy", 20, 1.9), "아이디 복사")
+        : sent
+          ? h("button", { type: "button", disabled: true }, icon("check", 20, 2), "요청 보냄")
+          : h("button", { type: "button", onclick: async () => {
+              if (busy) return; busy = true;
+              try { await (got ? answerRequest(got, true) : sendFriendRequest(id)); } catch (e) { toast(e.message); }
+              busy = false; draw();
+            } }, icon("addFriend", 20, 1.9), got ? "요청 수락" : "친구 요청");
+
+      el.replaceChildren(bg, h("div", { class: "pf-content" }, top, h("div", { class: "pf-mid" }),
+        h("div", { class: "pf-info" },
+          avEl,
+          h("h1", { class: "pf-name" }, u.name || "@" + id),
+          u.status ? h("p", { class: "pf-status" }, u.status) : null,
+          h("span", { class: "pf-id" }, "@" + id),
+          presence,
+          h("div", { class: "pf-actions" }, chatBtn, h("span", { class: "pf-vr", "aria-hidden": "true" }), second))));
+    }
+
+    draw();
+    // 배경 사진·상태 메시지는 항상 새로 받아와요
+    api("/api/users?ids=" + encodeURIComponent(id)).then(({ users }) => {
+      if (users && users[0]) { rememberUsers(users); if (pfPage && pfPage.el === el) draw(); }
+    }).catch(() => {});
+    const timer = setInterval(() => { if (pfPage && pfPage.el === el) draw(); }, 30000);
+    return {
+      el,
+      refresh: draw,
+      dispose() { document.removeEventListener("keydown", onKey); clearInterval(timer); },
+    };
+  }
+
+  // ---------- 프로필 사진 자르기 (확대·축소·이동해서 원하는 부분 고르기) ----------
+  async function cropAvatar(file) {
+    const img = await loadImage(file);
+    const W = img.width, H = img.height;
+    return new Promise((resolve) => {
+      const canvas = h("canvas", { class: "crop-canvas" });
+      const hole = h("div", { class: "crop-hole", "aria-hidden": "true" });
+      const zoom = h("input", { type: "range", class: "crop-zoom", min: "0", max: "1000", value: "0", "aria-label": "확대·축소" });
+      const finish = (blob) => { window.removeEventListener("resize", layout); document.removeEventListener("keydown", onKey); ov.classList.add("closing"); setTimeout(() => ov.remove(), 200); resolve(blob); };
+      const onKey = (e) => { if (e.key === "Escape") finish(null); };
+      const ov = h("div", { class: "crop", role: "dialog", "aria-modal": "true", "aria-label": "프로필 사진 자르기" },
+        h("div", { class: "crop-stage" }, canvas, hole),
+        h("div", { class: "crop-top" },
+          h("button", { class: "pf-pill glass", type: "button", onclick: () => finish(null) }, "취소"),
+          h("span", { class: "crop-title" }, "이동 및 크기 조절"),
+          h("button", { class: "pf-pill glass strong", type: "button", onclick: () => finish(output()) }, "선택")),
+        h("div", { class: "crop-bottom" }, icon("photo", 16, 2), zoom, icon("photo", 24, 2)));
+      document.body.append(ov);
+      document.addEventListener("keydown", onKey);
+      const stage = ov.querySelector(".crop-stage");
+      const ctx = canvas.getContext("2d");
+      let vw, vh, B, minS, maxS, sc, ox = 0, oy = 0;
+
+      function clamp() {
+        sc = Math.max(minS, Math.min(maxS, sc));
+        const mx = Math.max(0, (W * sc - B) / 2), my = Math.max(0, (H * sc - B) / 2);
+        ox = Math.max(-mx, Math.min(mx, ox)); oy = Math.max(-my, Math.min(my, oy));
+      }
+      function paint() {
+        clamp();
+        const dpr = window.devicePixelRatio || 1;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.clearRect(0, 0, vw, vh);
+        ctx.imageSmoothingQuality = "high";
+        ctx.drawImage(img, vw / 2 + ox - (W * sc) / 2, vh / 2 + oy - (H * sc) / 2, W * sc, H * sc);
+        zoom.value = String(Math.round(((sc - minS) / (maxS - minS || 1)) * 1000));
+      }
+      function layout() {
+        const r = stage.getBoundingClientRect();
+        const dpr = window.devicePixelRatio || 1;
+        const prev = minS ? sc / minS : 1;
+        vw = r.width; vh = r.height;
+        canvas.width = Math.round(vw * dpr); canvas.height = Math.round(vh * dpr);
+        canvas.style.width = vw + "px"; canvas.style.height = vh + "px";
+        B = Math.min(vw - 40, vh - 240, 380);
+        hole.style.width = hole.style.height = B + "px";
+        minS = B / Math.min(W, H);
+        maxS = minS * 6;
+        sc = minS * prev;
+        paint();
+      }
+      function zoomAt(ns, px, py) {
+        // px, py: 화면 가운데 기준 손가락 위치 → 그 점을 붙잡고 확대해요
+        const k = Math.max(minS, Math.min(maxS, ns)) / sc;
+        ox = px - (px - ox) * k; oy = py - (py - oy) * k;
+        sc *= k;
+        paint();
+      }
+      const pts = new Map();
+      let last = null;
+      const center = () => { const a = [...pts.values()]; const r = stage.getBoundingClientRect(); return { x: a.reduce((t, p) => t + p.x, 0) / a.length - r.left - vw / 2, y: a.reduce((t, p) => t + p.y, 0) / a.length - r.top - vh / 2, d: a.length > 1 ? Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y) : 0 }; };
+      stage.addEventListener("pointerdown", (e) => { stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); last = center(); });
+      stage.addEventListener("pointermove", (e) => {
+        if (!pts.has(e.pointerId)) return;
+        pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        const c = center();
+        ox += c.x - last.x; oy += c.y - last.y;
+        if (c.d && last.d) zoomAt(sc * (c.d / last.d), c.x, c.y); else paint();
+        last = c;
+      });
+      const up = (e) => { pts.delete(e.pointerId); last = pts.size ? center() : null; };
+      stage.addEventListener("pointerup", up);
+      stage.addEventListener("pointercancel", up);
+      stage.addEventListener("wheel", (e) => {
+        e.preventDefault();
+        const r = stage.getBoundingClientRect();
+        zoomAt(sc * Math.exp(-e.deltaY * 0.0015), e.clientX - r.left - vw / 2, e.clientY - r.top - vh / 2);
+      }, { passive: false });
+      zoom.addEventListener("input", () => zoomAt(minS + ((maxS - minS) * Number(zoom.value)) / 1000, 0, 0));
+      function output() {
+        const size = 512;
+        const c = document.createElement("canvas");
+        c.width = c.height = size;
+        const sx = W / 2 - (ox + B / 2) / sc, sy = H / 2 - (oy + B / 2) / sc, sw = B / sc;
+        const g = c.getContext("2d");
+        g.imageSmoothingQuality = "high";
+        g.drawImage(img, sx, sy, sw, sw, 0, 0, size, size);
+        return canvasBlob(c, "image/jpeg", 0.9);
+      }
+      window.addEventListener("resize", layout);
+      requestAnimationFrame(() => { layout(); ov.classList.add("show"); });
+    });
+  }
+
   // ---------- 설정 ----------
   function settingsScreen() {
     const nameIn = h("input", { value: S.me.name, maxlength: "20", required: true });
@@ -1558,7 +1747,8 @@
       pick.disabled = true;
       busy.textContent = "올리는 중…";
       try {
-        const blob = await squareImage(file, 320);
+        const blob = await cropAvatar(file);
+        if (!blob) { pick.disabled = false; busy.textContent = ""; return; }
         const res = await uploadBlob("/api/me/avatar", blob, "avatar.jpg");
         S.me = res.user; LS.set("me", res.user); rememberUsers([res.user]);
         toast("프로필 사진을 바꿨어요");
@@ -2064,7 +2254,11 @@
       return;
     }
     if (d.t === "presence") { R.present = d.present; updateHeader(); return; }
-    if (d.t === "online") { R.online = d.online; R.lastSeen = d.lastSeen || {}; updateHeader(); return; }
+    if (d.t === "online") {
+      R.online = d.online; R.lastSeen = d.lastSeen || {}; updateHeader();
+      if (pfPage && pfPage.refresh && pfPage.key in R.online) pfPage.refresh();
+      return;
+    }
     if (d.t === "history") {
       const before = R.list.scrollHeight - R.list.scrollTop;
       let added = 0;
@@ -2081,8 +2275,7 @@
     const R = S.room;
     if (!R) return;
     if (R.kind !== "group") {
-      const u = userOf(R.peerId) || { id: R.peerId, name: R.title };
-      return profileSheet({ ...u, online: !!R.online[R.peerId], lastSeen: R.lastSeen[R.peerId] || u.lastSeen }, { inRoom: true });
+      return openUserProfile(R.peerId);
     }
     let close;
     const ids = Object.keys(R.names).sort((a, b) => (a === S.me.id ? -1 : b === S.me.id ? 1 : (R.names[a] || "").localeCompare(R.names[b] || "", "ko")));
@@ -2094,7 +2287,7 @@
       ids.map((id) => {
         const u = userOf(id) || { id, name: R.names[id] };
         const on = id === S.me.id || !!R.online[id];
-        return h("div", { class: "row" }, avatar(u, 40, { online: on, me: id === S.me.id }),
+        return h("button", { class: "row", type: "button", onclick: () => { close(); setTimeout(() => openUserProfile(id), 220); } }, avatar(u, 40, { online: on, me: id === S.me.id }),
           h("div", { class: "row-main" }, h("span", { class: "row-name" }, (u.name || R.names[id]) + (id === S.me.id ? " (나)" : "")), h("span", { class: "row-sub" }, "@" + id)));
       }),
       h("div", { class: "sheet-actions", style: "margin-top:12px" },
@@ -2322,8 +2515,9 @@
     const friend = friendById(R.peerId);
     const on = R.peerId in R.online ? !!R.online[R.peerId] : !!(friend && friend.online);
     const seen = R.lastSeen[R.peerId] || (friend && friend.lastSeen) || ((S.users.get(R.peerId) || {}).lastSeen) || 0;
-    // 접속 중은 사진 오른쪽 아래 초록 동그라미로만, 아닐 때는 마지막 접속 시간
-    R.stateEl.textContent = on ? "" : lastSeenText(seen);
+    // 접속 중은 사진 오른쪽 아래 초록 동그라미로만. 마지막 접속은 상대 프로필 화면에서 보여줘요
+    void seen;
+    R.stateEl.textContent = "";
     R.stateEl.className = "state";
     const peerUser = userOf(R.peerId);
     if (peerUser && peerUser.avatar && !R.avatarSlot.querySelector("img")) R.avatarSlot.replaceChildren(avatar(peerUser, 56));

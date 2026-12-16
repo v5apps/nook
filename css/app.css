@@ -205,20 +205,20 @@ img { max-width: 100%; }
 .avatar {
   position: relative; flex: none;
   display: inline-flex; align-items: center; justify-content: center;
-  border-radius: 50%; font-weight: 600;
+  border-radius: 32%; font-weight: 600;
 }
 .avatar .dot {
-  position: absolute; right: 0; bottom: 1px;
+  position: absolute; right: -3px; bottom: -3px;
   width: 28%; height: 28%; min-width: 12px; min-height: 12px;
   border-radius: 50%; background: var(--online);
   border: 2.5px solid var(--bg);
 }
-.avatar.mine { border-radius: 36%; }
+.avatar.mine { border-radius: 32%; }
 .avatar.me { background: var(--accent); color: var(--on-accent); }
 .avatar.photo { background: var(--bg2); }
 .avatar img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
-.avatar.group { border-radius: 36%; background: var(--accent-soft); color: var(--accent-text); }
-.avatar-btn { border: 0; padding: 0; background: none; border-radius: 50%; transition: transform 0.18s var(--spring); }
+.avatar.group { border-radius: 32%; background: var(--accent-soft); color: var(--accent-text); }
+.avatar-btn { border: 0; padding: 0; background: none; border-radius: 32%; transition: transform 0.18s var(--spring); }
 .avatar-btn:active { transform: scale(0.94); }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; opacity: 0; pointer-events: none; }
 
@@ -372,11 +372,11 @@ img { max-width: 100%; }
   transition: transform 0.2s var(--spring);
 }
 .room-who:active { transform: scale(0.95); }
-.who-av { display: block; border-radius: 50%; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16); }
+/* 사진과 접속 동그라미가 이름 알약보다 위에 오게 */
+.who-av { position: relative; z-index: 2; display: block; border-radius: 32%; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.16); }
 .who-av .avatar { border: 2px solid rgba(255, 255, 255, 0.85); }
-.who-av .avatar.group { border-radius: 50%; }
 .room-title {
-  position: relative; margin-top: -10px; max-width: 100%;
+  position: relative; z-index: 1; margin-top: -10px; max-width: 100%;
   display: flex; flex-direction: column; align-items: center; gap: 0;
   padding: 4px 12px 5px 14px; border-radius: 999px;
   border: 1px solid var(--glass-line);
@@ -989,3 +989,32 @@ form.stack { display: flex; flex-direction: column; gap: 14px; }
 .pf-spark { font-size: 42px; line-height: 1; }
 .pf-empty .pf-pill { height: 46px; }
 .sheet-actions.col .btn { justify-content: center; }
+.pf-presence { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; opacity: 0.9; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.25); }
+.pf-presence i { width: 9px; height: 9px; border-radius: 50%; background: var(--online); box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.6); }
+.pf-av .avatar .dot { border-color: rgba(255, 255, 255, 0.9); }
+.pf-actions button:disabled { opacity: 0.7; }
+
+/* ---------- 프로필 사진 자르기 ---------- */
+.crop { position: fixed; inset: 0; z-index: 50; background: #000000; color: #FFFFFF; opacity: 0; transition: opacity 0.2s ease; }
+.crop.show { opacity: 1; }
+.crop.closing { opacity: 0; }
+.crop-stage { position: absolute; inset: 0; touch-action: none; overflow: hidden; cursor: grab; }
+.crop-stage:active { cursor: grabbing; }
+.crop-canvas { display: block; }
+.crop-hole {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  border-radius: 32%; pointer-events: none;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.6);
+  outline: 1.5px solid rgba(255, 255, 255, 0.85); outline-offset: -1px;
+}
+.crop-top {
+  position: absolute; left: 16px; right: 16px; top: calc(var(--safe-top) + 12px);
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+}
+.crop-title { font-size: 16px; font-weight: 700; }
+.crop-top .pf-pill { height: 46px; }
+.crop-bottom {
+  position: absolute; left: 32px; right: 32px; bottom: calc(env(safe-area-inset-bottom, 0px) + 36px);
+  display: flex; align-items: center; gap: 14px; color: rgba(255, 255, 255, 0.8);
+}
+.crop-zoom { flex: 1; accent-color: #FFFFFF; }
