@@ -15,9 +15,17 @@ class_name = "Hub"
 name = "ROOM"
 class_name = "Room"
 
+[[durable_objects.bindings]]
+name = "FILES"
+class_name = "FileStore"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Directory", "Hub", "Room"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["FileStore"]
 
 [vars]
 PUSH_SUBJECT = "https://v5apps.github.io/nook/"
