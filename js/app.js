@@ -916,9 +916,33 @@
         h("h1", null, "채팅"),
         h("div", { class: "top-actions" }, h("button", { class: "icon-btn", type: "button", "aria-label": "새 채팅", onclick: newChatSheet }, icon("plus", 22, 2.2)))),
       pushBanner(),
-      h("label", { class: "search" }, icon("search", 18), search),
+      searchField(search),
       listEl,
     ];
+  }
+
+  // null 같은 빈 값은 빼고 넣어요 (DOM에 "null" 글자가 찍히지 않게)
+  function fillList(el, ...kids) {
+    el.replaceChildren(...kids.flat(Infinity).filter((k) => k != null && k !== false));
+  }
+
+  // 검색창: 글자가 있으면 오른쪽에 전체 지우기 버튼
+  function searchField(input) {
+    const clear = h("button", { class: "search-clear", type: "button", "aria-label": "검색어 전체 지우기", tabindex: "-1",
+      onclick: (e) => {
+        e.preventDefault();
+        input.value = "";
+        input.dispatchEvent(new Event("input"));
+        sync();
+        input.focus();
+      } }, icon("close", 13, 3));
+    const wrap = h("label", { class: "search" }, icon("search", 18), input, clear);
+    const sync = () => wrap.classList.toggle("has-text", !!input.value);
+    input.addEventListener("input", sync);
+    // 다시 그릴 때 값이 채워지는 경우도 반영
+    requestAnimationFrame(sync);
+    setTimeout(sync, 0);
+    return wrap;
   }
 
   function friendById(id) { return S.friends.find((f) => f.id === id); }
@@ -1440,16 +1464,6 @@
     return img;
   }
 
-  // 배경 사진은 긴 쪽 1600px로 줄여서 올려요
-  async function coverImage(file) {
-    const img = await loadImage(file);
-    const scale = Math.min(1, 1600 / Math.max(img.width, img.height));
-    const c = document.createElement("canvas");
-    c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
-    c.getContext("2d").drawImage(img, 0, 0, c.width, c.height);
-    return canvasBlob(c, "image/jpeg", 0.86);
-  }
-
   function profilePage(canGoBack) {
     const el = h("div", { class: "pf", role: "dialog", "aria-modal": "true", "aria-label": "내 프로필" });
     const st = { editing: false, av: null, cover: null, avOff: false, coverOff: false, urls: [] };
@@ -1481,7 +1495,7 @@
     pickCover.addEventListener("change", async () => {
       const f = pickCover.files && pickCover.files[0]; pickCover.value = "";
       if (!f) return;
-      try { const b = await coverImage(f); st.cover = { blob: b, url: preview(b) }; st.coverOff = false; draw(); }
+      try { const b = await cropCover(f); if (!b) return; st.cover = { blob: b, url: preview(b) }; st.coverOff = false; draw(); }
       catch (e) { toast(e.message || "사진을 열지 못했어요"); }
     });
 
@@ -1695,7 +1709,14 @@
   }
 
   // ---------- 프로필 사진 자르기 (확대·축소·이동해서 원하는 부분 고르기) ----------
-  async function cropAvatar(file) {
+  // 배경 사진: 화면 비율에 맞춰 확대·이동해서 고르기
+  function cropCover(file) {
+    const aspect = Math.min(0.75, Math.max(0.4, window.innerWidth / window.innerHeight));
+    return cropAvatar(file, { aspect, out: 1200, radius: "22px", title: "배경 위치 조절" });
+  }
+
+  async function cropAvatar(file, opt = {}) {
+    const aspect = opt.aspect || 1;
     const img = await loadImage(file);
     const W = img.width, H = img.height;
     return new Promise((resolve) => {
@@ -1708,18 +1729,19 @@
         h("div", { class: "crop-stage" }, canvas, hole),
         h("div", { class: "crop-top" },
           h("button", { class: "pf-pill glass", type: "button", onclick: () => finish(null) }, "취소"),
-          h("span", { class: "crop-title" }, "이동 및 크기 조절"),
+          h("span", { class: "crop-title" }, opt.title || "이동 및 크기 조절"),
           h("button", { class: "pf-pill glass strong", type: "button", onclick: () => finish(output()) }, "선택")),
         h("div", { class: "crop-bottom" }, icon("photo", 16, 2), zoom, icon("photo", 24, 2)));
       document.body.append(ov);
       document.addEventListener("keydown", onKey);
       const stage = ov.querySelector(".crop-stage");
       const ctx = canvas.getContext("2d");
-      let vw, vh, B, minS, maxS, sc, ox = 0, oy = 0;
+      let vw, vh, B, BH, minS, maxS, sc, ox = 0, oy = 0;
+      if (opt.radius) hole.style.borderRadius = opt.radius;
 
       function clamp() {
         sc = Math.max(minS, Math.min(maxS, sc));
-        const mx = Math.max(0, (W * sc - B) / 2), my = Math.max(0, (H * sc - B) / 2);
+        const mx = Math.max(0, (W * sc - B) / 2), my = Math.max(0, (H * sc - BH) / 2);
         ox = Math.max(-mx, Math.min(mx, ox)); oy = Math.max(-my, Math.min(my, oy));
       }
       function paint() {
@@ -1738,9 +1760,10 @@
         vw = r.width; vh = r.height;
         canvas.width = Math.round(vw * dpr); canvas.height = Math.round(vh * dpr);
         canvas.style.width = vw + "px"; canvas.style.height = vh + "px";
-        B = Math.min(vw - 40, vh - 240, 380);
-        hole.style.width = hole.style.height = B + "px";
-        minS = B / Math.min(W, H);
+        if (aspect === 1) { B = BH = Math.min(vw - 40, vh - 240, 380); }
+        else { BH = Math.min(vh - 220, (vw - 48) / aspect); B = BH * aspect; }
+        hole.style.width = B + "px"; hole.style.height = BH + "px";
+        minS = Math.max(B / W, BH / H);
         maxS = minS * 6;
         sc = minS * prev;
         paint();
@@ -1774,14 +1797,14 @@
       }, { passive: false });
       zoom.addEventListener("input", () => zoomAt(minS + ((maxS - minS) * Number(zoom.value)) / 1000, 0, 0));
       function output() {
-        const size = 512;
+        const cw = opt.out || 512, ch = Math.round(cw / aspect);
         const c = document.createElement("canvas");
-        c.width = c.height = size;
-        const sx = W / 2 - (ox + B / 2) / sc, sy = H / 2 - (oy + B / 2) / sc, sw = B / sc;
+        c.width = cw; c.height = ch;
+        const sx = W / 2 - (ox + B / 2) / sc, sy = H / 2 - (oy + BH / 2) / sc;
         const g = c.getContext("2d");
         g.imageSmoothingQuality = "high";
-        g.drawImage(img, sx, sy, sw, sw, 0, 0, size, size);
-        return canvasBlob(c, "image/jpeg", 0.9);
+        g.drawImage(img, sx, sy, B / sc, BH / sc, 0, 0, cw, ch);
+        return canvasBlob(c, "image/jpeg", aspect === 1 ? 0.9 : 0.86);
       }
       window.addEventListener("resize", layout);
       requestAnimationFrame(() => { layout(); ov.classList.add("show"); });
@@ -2002,7 +2025,7 @@
         const joined = new Set(mine.map((c) => c.roomId));
         const others = rooms.filter((r) => !joined.has(r.id));
         const mineRows = q ? rooms.filter((r) => joined.has(r.id)) : mine.map((c) => ({ id: c.roomId, title: c.title, ...(S.openInfo[c.roomId] || {}), title2: null }));
-        listEl.replaceChildren(
+        fillList(listEl,
           mineRows.length ? h("h2", { class: "section-title" }, `참여 중 ${mineRows.length}`) : null,
           ...mineRows.map((r) => row({ ...r, id: r.id }, true)),
           h("h2", { class: "section-title" }, q ? `검색 결과 ${others.length}` : "지금 인기 있는 방"),
@@ -2026,7 +2049,7 @@
       h("header", { class: "top glass" },
         h("h1", null, "오픈채팅"),
         h("div", { class: "top-actions" }, h("button", { class: "icon-btn", type: "button", "aria-label": "오픈채팅방 만들기", onclick: () => createOpenSheet("") }, icon("plus", 22, 2.2)))),
-      h("label", { class: "search" }, icon("search", 18), search),
+      searchField(search),
       listEl,
     ];
   }
@@ -2139,13 +2162,13 @@
       const src = newCover ? newCover.url : removeCover ? "" : R.cover;
       prevBox.style.backgroundImage = src ? `url("${src.replace(/"/g, "%22")}")` : "";
       prevBox.classList.toggle("empty", !src);
-      prevBox.replaceChildren(src ? null : h("span", null, "배경 없음"));
+      if (src) prevBox.replaceChildren(); else prevBox.replaceChildren(h("span", null, "배경 없음"));
       rm.hidden = !src;
     };
     pick.addEventListener("change", async () => {
       const f = pick.files && pick.files[0]; pick.value = "";
       if (!f) return;
-      try { const blob = await coverImage(f); if (newCover) URL.revokeObjectURL(newCover.url); newCover = { blob, url: URL.createObjectURL(blob) }; removeCover = false; drawPrev(); }
+      try { const blob = await cropCover(f); if (!blob) return; if (newCover) URL.revokeObjectURL(newCover.url); newCover = { blob, url: URL.createObjectURL(blob) }; removeCover = false; drawPrev(); }
       catch (e) { toast(e.message || "사진을 열지 못했어요"); }
     });
     const rm = h("button", { class: "btn secondary", type: "button", onclick: () => { if (newCover) URL.revokeObjectURL(newCover.url); newCover = null; removeCover = true; drawPrev(); } }, "배경 지우기");
