@@ -121,16 +121,15 @@ img { max-width: 100%; }
 .shell { position: absolute; inset: 0; overflow: hidden; }
 .side, .main { position: absolute; inset: 0; overflow: hidden; background: var(--bg); }
 
-/* 폰: 목록과 채팅방이 옆으로 밀리며 바뀜 */
+/* 폰: 목록과 채팅방이 옆으로 밀리며 바뀜.
+   평소에는 목록을 움직여 두지 않아요(아이폰 '밀어서 뒤로 가기' 미리보기가 깨지지 않게).
+   앱 안에서 누른 이동만 자바스크립트 애니메이션으로 밀고, 손가락 제스처로 돌아올 땐 기기 애니메이션만 써요. */
 @media (max-width: 767px) {
-  .side { transition: transform 0.38s var(--ease); }
-  /* 어둡게 하기는 위에 덮는 막으로 (filter를 쓰면 유리 흐림이 늦게 붙어요) */
-  .side::after { content: ""; position: absolute; inset: 0; z-index: 10; background: #000; opacity: 0; pointer-events: none; transition: opacity 0.38s var(--ease); }
-  .shell.in-room .side::after { opacity: 0.06; }
-  .main { transform: translateX(100%); transition: transform 0.38s var(--ease); box-shadow: -12px 0 32px rgba(0, 0, 0, 0.08); z-index: 2; }
-  .shell.in-room .main { transform: none; }
-  .shell.in-room .side { transform: translateX(-26%); pointer-events: none; }
-  .shell:not(.in-room) .main { pointer-events: none; visibility: hidden; transition: transform 0.38s var(--ease), visibility 0s 0.38s; }
+  .main { transform: translateX(100%); visibility: hidden; pointer-events: none; z-index: 2; }
+  .shell.in-room .main, .shell.leaving .main { transform: none; visibility: visible; pointer-events: auto; }
+  .shell.leaving .main { pointer-events: none; }
+  .shell.in-room .side { pointer-events: none; }
+  .shell.animating .main { box-shadow: -12px 0 32px rgba(0, 0, 0, 0.1); }
   .pane-empty { display: none !important; }
 }
 

@@ -190,6 +190,8 @@
     requestsOut: LS.get("reqOut", []) || [],
     shell: null,
     sideView: "chats",
+    uiNav: 0,
+    canGoBack: false,
     hub: null,
     room: null,
     view: null,
@@ -357,7 +359,7 @@
       } else if (d.t === "chatRemoved") {
         S.chats.delete(d.roomId);
         saveChats();
-        if (S.room && S.room.id === d.roomId) location.hash = "#/chats";
+        if (S.room && S.room.id === d.roomId) go("#/chats");
         refreshLists();
       } else if (d.t === "friends") {
         loadFriends();
@@ -563,20 +565,48 @@
     const r = route();
     if (r.view !== "room") S.sideView = r.view;
     S.view = r.view;
+    // 앱 안에서 누른 이동이면 밀리는 애니메이션, 기기 제스처(밀어서 뒤로 가기)·뒤로 버튼이면 바로 바꿔요
+    const byApp = Date.now() - S.uiNav < 800;
+    S.uiNav = 0; // 한 번 쓰면 끝 (그다음 기기 제스처는 애니메이션 없이)
+    const animate = byApp && !wideMQ.matches && !reduceMotion.matches;
+    const wasInRoom = sh.root.classList.contains("in-room");
     if (r.view === "room") {
       if (!S.room || S.room.id !== r.id) enterRoom(r.id);
-      sh.root.classList.add("in-room");
+      if (!wasInRoom) {
+        S.canGoBack = byApp; // 목록에서 들어왔으면 뒤로 버튼은 history.back()
+        sh.root.classList.add("in-room");
+        if (animate) slide(sh, true);
+      }
     } else {
       sh.root.classList.remove("in-room");
       if (S.room) {
         leaveRoom();
         const old = sh.main.firstChild;
         const swap = () => { if (!S.room && sh.main.firstChild === old) sh.main.replaceChildren(placeholder()); };
-        if (wideMQ.matches || reduceMotion.matches) swap(); else setTimeout(swap, 380);
+        if (animate) { slide(sh, false); setTimeout(swap, 400); } else swap();
       }
     }
     renderSide();
     updateTitle();
+  }
+
+  const SLIDE = { duration: 380, easing: "cubic-bezier(0.32, 0.72, 0, 1)" };
+  function slide(sh, entering) {
+    sh.root.classList.add("animating");
+    if (!entering) sh.root.classList.add("leaving");
+    const main = sh.main.animate(
+      entering ? [{ transform: "translateX(100%)" }, { transform: "translateX(0)" }] : [{ transform: "translateX(0)" }, { transform: "translateX(100%)" }], SLIDE);
+    sh.side.animate(
+      // 필터·투명도는 쓰지 않아요 (유리 흐림이 늦게 붙지 않게)
+      entering ? [{ transform: "translateX(0)" }, { transform: "translateX(-26%)" }]
+               : [{ transform: "translateX(-26%)" }, { transform: "translateX(0)" }], SLIDE);
+    main.finished.catch(() => {}).then(() => sh.root.classList.remove("animating", "leaving"));
+  }
+
+  // 앱 안에서 하는 화면 이동 (애니메이션 표시용)
+  function go(hash) {
+    S.uiNav = Date.now();
+    location.hash = hash;
   }
 
   function renderSide() {
@@ -682,7 +712,7 @@
       lens.style.transform = "";
       lens.style.setProperty("--i", go ? i : idx);
       hot(-1);
-      if (go && i !== idx) { tabIndexShown = i; location.hash = "#/" + TABS[i][0]; }
+      if (go && i !== idx) { tabIndexShown = i; S.uiNav = Date.now(); location.hash = "#/" + TABS[i][0]; }
     };
     nav.addEventListener("pointerdown", (e) => {
       if (e.button !== 0) return;
@@ -873,7 +903,7 @@
     const me = S.me;
     const online = S.friends.filter((f) => f.online);
     const list = h("div", { class: "rows" },
-      h("button", { class: "me-card", type: "button", onclick: () => (location.hash = "#/settings") },
+      h("button", { class: "me-card", type: "button", onclick: () => go("#/settings") },
         avatar(me, 60, { me: true }),
         h("div", { style: "flex:1;min-width:0;display:flex;flex-direction:column;gap:3px" },
           h("span", { class: "name" }, me.name),
@@ -1194,11 +1224,11 @@
     const candidates = S.friends.filter((f) => !exclude.has(f.id));
     let close;
     const nameIn = h("input", { maxlength: "30", placeholder: "그룹 이름 (비워 두면 이름들로 정해져요)" });
-    const go = h("button", { class: "btn primary", type: "submit", disabled: true }, invite ? "초대하기" : "그룹 만들기");
+    const goBtn = h("button", { class: "btn primary", type: "submit", disabled: true }, invite ? "초대하기" : "그룹 만들기");
     const err = h("p", { class: "err", role: "alert" });
     const sync = () => {
-      go.disabled = !picked.size;
-      go.textContent = picked.size ? (invite ? `${picked.size}명 초대하기` : `${picked.size}명과 시작하기`) : invite ? "초대하기" : "그룹 만들기";
+      goBtn.disabled = !picked.size;
+      goBtn.textContent = picked.size ? (invite ? `${picked.size}명 초대하기` : `${picked.size}명과 시작하기`) : invite ? "초대하기" : "그룹 만들기";
     };
     const rows = candidates.map((f) => {
       const box = h("span", { class: "check", "aria-hidden": "true" }, icon("check", 16, 3));
@@ -1217,7 +1247,7 @@
         e.preventDefault();
         if (!picked.size) return;
         err.textContent = "";
-        go.disabled = true;
+        goBtn.disabled = true;
         try {
           if (invite) {
             await api("/api/groups/invite", { method: "POST", body: { roomId: opts.roomId, ids: [...picked] } });
@@ -1227,13 +1257,13 @@
             const r = await api("/api/groups", { method: "POST", body: { name: nameIn.value, ids: [...picked] } });
             if (!S.chats.has(r.roomId)) S.chats.set(r.roomId, { roomId: r.roomId, kind: "group", title: r.title, peerId: null, lastText: "", lastSender: "", lastAt: Date.now(), lastSeq: 0, unread: 0 });
             close();
-            location.hash = "#/room/" + encodeURIComponent(r.roomId);
+            go("#/room/" + encodeURIComponent(r.roomId));
           }
-        } catch (ex) { err.textContent = ex.message; go.disabled = false; }
+        } catch (ex) { err.textContent = ex.message; goBtn.disabled = false; }
       } },
         invite ? null : h("label", { class: "field" }, h("span", null, "그룹 이름"), nameIn),
         candidates.length ? h("div", { class: "pick-list" }, rows) : h("p", { class: "hint" }, invite ? "초대할 수 있는 친구가 없어요. 모두 이미 들어와 있어요." : "먼저 친구를 추가해 주세요."),
-        err, go));
+        err, goBtn));
   }
 
   async function startDm(fid) {
@@ -1241,7 +1271,7 @@
     if (!S.chats.has(r.roomId)) {
       S.chats.set(r.roomId, { roomId: r.roomId, kind: "dm", title: r.title, peerId: r.peerId, lastText: "", lastSender: "", lastAt: 0, lastSeq: 0, unread: 0 });
     }
-    location.hash = "#/room/" + encodeURIComponent(r.roomId);
+    go("#/room/" + encodeURIComponent(r.roomId));
   }
 
   // ---------- 설정 ----------
@@ -1468,7 +1498,12 @@
     // 머리말과 입력창은 반투명 유리처럼 메시지 위에 떠 있어요
     // 상단 줄 없이: 왼쪽 위 떠 있는 뒤로 버튼 + 가운데 프로필 사진과 유리 이름표 (아이메시지처럼)
     const head = h("header", { class: "room-head" },
-      h("a", { class: "icon-btn back glass", href: "#/" + (S.sideView || "chats"), "aria-label": "뒤로" }, icon("back", 22, 2.4)),
+      h("a", { class: "icon-btn back glass", href: "#/" + (S.sideView || "chats"), "aria-label": "뒤로", onclick: (e) => {
+        e.preventDefault();
+        S.uiNav = Date.now();
+        // 목록에서 들어온 거면 기록을 되돌려서, 나중에 밀어서 뒤로 가기가 채팅방으로 다시 오지 않게
+        if (S.canGoBack) history.back(); else location.replace("#/" + (S.sideView || "chats"));
+      } }, icon("back", 22, 2.4)),
       h("button", { class: "room-who", type: "button", "aria-label": "대화 정보", onclick: roomInfoSheet },
         R.avatarSlot,
         h("span", { class: "room-title glass" },
@@ -1782,7 +1817,7 @@
             S.chats.delete(R.id);
             saveChats();
             close();
-            location.hash = "#/chats";
+            go("#/chats");
           } catch (e) { toast(e.message); }
         } }, icon("leave", 18), "그룹 나가기")));
   }
@@ -1968,6 +2003,10 @@
 
   // ---------- 시작 ----------
   window.addEventListener("hashchange", render);
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest('a[href^="#/"]');
+    if (a) S.uiNav = Date.now();
+  }, true);
   document.addEventListener("visibilitychange", () => {
     sendVis();
     if (document.visibilityState === "visible") {
